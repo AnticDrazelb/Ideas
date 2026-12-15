@@ -1,0 +1,889 @@
+/* ORBIT's interface: views, motion, and the wheel.
+ *
+ * Every moving thing is a spring (fx.h) with a target. Input only ever moves
+ * targets; the frame loop steps the springs and draws whatever they say. That
+ * one rule is most of what makes it feel modern: nothing jumps, everything can
+ * be interrupted mid-flight, and a fast spin of the wheel produces motion that
+ * catches up instead of a slideshow. */
+#include "orbit.h"
+#include "gfx.h"
+#include "fx.h"
+#include "assets.h"
+#include "lib.h"
+#include "player.h"
+#include "plat.h"
+#include "art.h"
+
+#define SB_H    15
+#define DETENT  4               /* wheel positions per list row: 24 rows per turn */
+#define MAXV    8
+#define MAXIDS  128
+
+#define BG      RGB(9, 9, 13)
+#define SURF    RGB(30, 30, 38)
+#define WHITE   RGB(255, 255, 255)
+#define TXT     RGB(240, 240, 245)
+#define TXT2    RGB(150, 150, 162)
+#define TXT3    RGB(96, 96, 108)
+#define DEFAULT_ACCENT RGB(58, 122, 255)
+
+enum { V_HOME, V_ARTISTS, V_ALBUMS, V_TRACKS, V_SONGS, V_SETTINGS, V_ABOUT };
+
+typedef struct {
+    int kind, arg, sel, n, acc, had_card;
+    int ids[MAXIDS];
+    const char *title;
+    uint32_t sel_t;
+    spring_t scroll, pill, pillh, pos, knob[6];
+} view_t;
+
+static view_t vs[MAXV];
+static int depth, popping;
+static spring_t tr;                         /* 0..256: push/pop progress */
+
+static struct {
+    uint32_t now, last;
+    int acc_ms, clock_h, clock_m, batt, charging, hold;
+    int wlast, wpend, vel, clicked;
+    int click_sound, reduce, accent_mode;
+    uint32_t acc_from, acc_to, acc_t, accent;
+    uint32_t glow_from, glow_to, glow_t, glow;
+    /* now playing */
+    spring_t np, volbar, scrubv;
+    int np_open, scrub, bd_album, last_track;
+    uint32_t scrub_ms, scrub_t, vol_t, track_t, bd_t;
+    /* overlays */
+    spring_t toast;
+    char toast_msg[40];
+    int toast_icon;
+    uint32_t toast_t, letter_t, hold_t;
+    char letter[2];
+} S;
+
+static uint16_t bd_new[LCD_W * LCD_H], bd_old[LCD_W * LCD_H];
+static int32_t accent_cache[256];
+static int all_by_title[512];
+
+/* ---------------------------------------------------------------- helpers */
+
+static void set(spring_t *s, int32_t target)
+{
+    s->target = target;
+    if (S.reduce) spring_snap(s, target);
+}
+
+static char *cat(char *d, const char *s) { while (*s) *d++ = *s++; *d = 0; return d; }
+
+static char *num(char *d, int v)
+{
+    char t[12]; int n = 0;
+    if (v < 0) { *d++ = '-'; v = -v; }
+    do { t[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+    while (n) *d++ = t[--n];
+    *d = 0;
+    return d;
+}
+
+static char *mmss(char *d, uint32_t ms)
+{
+    int s = (int)(ms / 1000);
+    d = num(d, s / 60); *d++ = ':';
+    *d++ = (char)('0' + (s % 60) / 10); *d++ = (char)('0' + s % 10); *d = 0;
+    return d;
+}
+
+/* w * part / whole without 64-bit division (the ARM940T has no divider at all;
+ * a 64-bit software divide per frame is a waste). Exact to 1/256 s. */
+static int frac(int w, uint32_t part, uint32_t whole)
+{
+    if (!whole) return 0;
+    if (part > whole) part = whole;
+    return (int)((part >> 8) * (uint32_t)w / ((whole >> 8) | 1));
+}
+
+static int text_right(const font_t *f, int xr, int y, const char *s, uint32_t c, int a)
+{
+    int w = text_w(f, s);
+    text(f, xr - w, y, s, c, a);
+    return w;
+}
+
+static void text_center(const font_t *f, int cx, int y, const char *s, int maxw, uint32_t c, int a)
+{
+    int w = MIN(text_w(f, s), maxw);
+    text_fit(f, cx - w / 2, y, s, maxw, c, a);
+}
+
+/* Long titles on the selected row glide sideways, with soft edges instead of
+ * a hard clip, after a beat so you can read the start first. */
+static void marquee(const font_t *f, int x, int y, int w, const char *s, uint32_t c, int a, uint32_t t0)
+{
+    int tw = text_w(f, s);
+    if (tw <= w) { text(f, x, y, s, c, a); return; }
+    int gap = 30, period = tw + gap, speed = 26;
+    int el = (int)(S.now - t0) - 1000;
+    int cycle = period * 1000 / speed + 1600;
+    int off = el <= 0 ? 0 : MIN(period, (el % cycle) * speed / 1000);
+    if (off >= period) off = 0;
+    gfx_push();
+    gfx_clip(x, y - f->asc - 1, w, f->asc + f->desc + 3);
+    gfx_fade_x(off > 0 ? x : x - 12, x + w, 10);
+    text(f, x - off, y, s, c, a);
+    text(f, x - off + period, y, s, c, a);
+    gfx_pop();
+}
+
+static int32_t album_accent(int al)
+{
+    if (al < 0) return DEFAULT_ACCENT;
+    if (al < 256) {
+        if (!accent_cache[al]) accent_cache[al] = (int32_t)art_accent(al, DEFAULT_ACCENT) | (int32_t)0x1000000;
+        return accent_cache[al] & 0xFFFFFF;
+    }
+    return (int32_t)art_accent(al, DEFAULT_ACCENT);
+}
+
+static const uint32_t presets[] = { 0, RGB(58, 122, 255), RGB(255, 74, 120), RGB(92, 196, 70), RGB(240, 150, 40), RGB(140, 96, 255) };
+static const char *preset_names[] = { "Dynamic", "Ocean", "Rose", "Lime", "Amber", "Violet" };
+static const char *repeat_names[] = { "Off", "All", "One" };
+
+static void toast(int ic, const char *msg)
+{
+    char *d = S.toast_msg; int n = 0;
+    while (*msg && n < 38) { *d++ = *msg++; n++; }
+    *d = 0;
+    S.toast_icon = ic; S.toast_t = S.now;
+    set(&S.toast, Q8(256));
+}
+
+/* ---------------------------------------------------------------- list geometry */
+
+static const struct { const char *label; int icon; uint32_t tile; } home_items[] = {
+    { "Artists", I_ARTIST, RGB(255, 78, 102) },
+    { "Albums", I_ALBUM, RGB(255, 146, 38) },
+    { "Songs", I_SONG, RGB(46, 196, 104) },
+    { "Shuffle All", I_SHUFFLE, RGB(102, 90, 238) },
+    { "Settings", I_SETTINGS, RGB(120, 124, 138) },
+    { "About", I_INFO, RGB(38, 138, 255) },
+};
+#define HOME_N 6
+#define CARD_H 44
+
+static int has_card(const view_t *v) { return v->kind == V_HOME && v->had_card; }
+static int header_h(const view_t *v) { return v->kind == V_TRACKS ? 62 : 28; }
+static int row_h(const view_t *v)    { return v->kind == V_SONGS ? 28 : 22; }
+static int row_hh(const view_t *v, int i) { return has_card(v) && i == 0 ? CARD_H : row_h(v); }
+static int row_top(const view_t *v, int i)
+{
+    int h = header_h(v);
+    if (has_card(v) && i > 0) return h + CARD_H + 4 + (i - 1) * row_h(v);
+    return h + i * row_h(v);
+}
+static int total_h(const view_t *v) { return v->n ? row_top(v, v->n - 1) + row_hh(v, v->n - 1) + 8 : 0; }
+
+static int settings_on(int i);
+
+static void retarget(view_t *v)
+{
+    if (v->kind == V_ALBUMS) { set(&v->pos, v->sel << 8); return; }
+    if (v->kind == V_SETTINGS)
+        for (int i = 0; i < 6; i++) set(&v->knob[i], settings_on(i) ? Q8(256) : 0);
+    int vis = LCD_H - SB_H, top = row_top(v, v->sel), h = row_hh(v, v->sel);
+    int t = v->scroll.target >> 8, margin = MIN(row_h(v), (vis - h) / 2);
+    if (v->sel == 0) t = 0;
+    else {
+        if (top - margin < t) t = top - margin;
+        if (top + h + margin > t + vis) t = top + h + margin - vis;
+    }
+    t = CLAMP(t, 0, MAX(0, total_h(v) - vis));
+    set(&v->scroll, Q8(t));
+    set(&v->pill, Q8(top));
+    set(&v->pillh, Q8(h));
+}
+
+/* ---------------------------------------------------------------- navigation */
+
+static void finish_pop(void)
+{
+    if (!popping) return;
+    depth--; popping = 0;
+    spring_snap(&tr, Q8(256));
+}
+
+static int settings_on(int i)
+{
+    switch (i) {
+    case 0: return player_shuffle();
+    case 3: return S.click_sound;
+    case 4: return S.reduce;
+    }
+    return 0;
+}
+
+static void push(int kind, int arg)
+{
+    finish_pop();
+    if (depth >= MAXV) return;
+    view_t *v = &vs[depth++];
+    *v = (view_t){ 0 };
+    v->kind = kind; v->arg = arg; v->sel_t = S.now;
+    switch (kind) {
+    case V_HOME:     v->had_card = player_track() >= 0; v->n = HOME_N + v->had_card; v->title = "Orbit"; break;
+    case V_ARTISTS:  v->n = lib_artists(); v->title = "Artists"; break;
+    case V_ALBUMS:
+        if (arg < 0) { v->n = MIN(lib_albums(), MAXIDS); for (int i = 0; i < v->n; i++) v->ids[i] = i; v->title = "Albums"; }
+        else { v->n = lib_artist_albums(arg, v->ids, MAXIDS); v->title = lib_artist(arg); }
+        break;
+    case V_TRACKS:   v->n = lib_album_tracks(arg, v->ids, MAXIDS); v->title = lib_album(arg); break;
+    case V_SONGS:    v->n = lib_tracks(); v->title = "Songs"; break;
+    case V_SETTINGS: v->n = 5; v->title = "Settings"; break;
+    case V_ABOUT:    v->n = 8; v->title = "About"; break;
+    }
+    spring_init(&v->scroll, 0, SPR_SNAPPY);
+    spring_init(&v->pill, Q8(row_top(v, 0)), SPR_PILL);
+    spring_init(&v->pillh, Q8(row_hh(v, 0)), SPR_PILL);
+    spring_init(&v->pos, 0, SPR_SNAPPY);
+    for (int i = 0; i < 6; i++) spring_init(&v->knob[i], settings_on(i) ? Q8(256) : 0, SPR_TOGGLE);
+    if (kind == V_ALBUMS && v->n) { S.glow_from = S.glow_to = S.glow = album_accent(v->ids[0]); }
+    if (depth > 1) { spring_init(&tr, 0, SPR_SHEET); set(&tr, Q8(256)); }
+}
+
+static void bump(view_t *v, int dir)
+{
+    if (S.reduce) return;
+    if (v->kind == V_ALBUMS) { v->pos.v += dir * 1400; return; }
+    v->scroll.v += dir * Q8(110);
+    v->pill.v += dir * Q8(60);
+}
+
+static void pop(void)
+{
+    finish_pop();
+    if (depth <= 1) { bump(&vs[0], -1); return; }
+    popping = 1;
+    set(&tr, 0);
+}
+
+static void open_np(void)
+{
+    if (player_track() < 0) return;
+    S.np_open = 1;
+    set(&S.np, Q8(256));
+}
+
+static void close_np(void)
+{
+    S.np_open = 0; S.scrub = 0;
+    set(&S.np, 0); set(&S.scrubv, 0);
+}
+
+static void play_all(int first)
+{
+    int n = lib_tracks();
+    player_play(all_by_title, n, first);
+}
+
+static void activate(view_t *v)
+{
+    if (!v->n) return;
+    switch (v->kind) {
+    case V_HOME: {
+        int i = v->sel - v->had_card;
+        if (i < 0) { open_np(); return; }
+        if (i == 0) push(V_ARTISTS, 0);
+        else if (i == 1) push(V_ALBUMS, -1);
+        else if (i == 2) push(V_SONGS, 0);
+        else if (i == 3) {
+            char m[40]; char *d = cat(m, "Shuffling "); d = num(d, lib_tracks()); cat(d, " songs");
+            player_set_shuffle(1);
+            play_all(-1);
+            toast(I_SHUFFLE, m);
+            open_np();
+        }
+        else if (i == 4) push(V_SETTINGS, 0);
+        else push(V_ABOUT, 0);
+        return;
+    }
+    case V_ARTISTS: push(V_ALBUMS, v->sel); return;
+    case V_ALBUMS:  push(V_TRACKS, v->ids[v->sel]); return;
+    case V_TRACKS:  player_play(v->ids, v->n, v->sel); open_np(); return;
+    case V_SONGS:   play_all(v->sel); open_np(); return;
+    case V_SETTINGS:
+        switch (v->sel) {
+        case 0: player_set_shuffle(!player_shuffle()); break;
+        case 1: player_set_repeat((player_repeat() + 1) % 3); break;
+        case 2: S.accent_mode = (S.accent_mode + 1) % 6; break;
+        case 3: S.click_sound = !S.click_sound; break;
+        case 4: S.reduce = !S.reduce; break;
+        }
+        set(&v->knob[v->sel], settings_on(v->sel) ? Q8(256) : 0);
+        return;
+    }
+}
+
+static const char *row_name(view_t *v, int i)
+{
+    if (v->kind == V_SONGS) return lib_track(all_by_title[i]);
+    if (v->kind == V_ARTISTS) return lib_artist(i);
+    return 0;
+}
+
+static void list_wheel(view_t *v, int steps)
+{
+    if (!steps || v->n <= 0) return;
+    /* Spin faster and each detent covers more rows, so a 2,000-song list is
+     * a flick, not a workout. Short lists stay strictly one-to-one. */
+    int mult = 256;
+    if (v->n > 24 && S.vel > 150) mult = MIN(256 * 8, 256 + (S.vel - 150) * 3);
+    v->acc += steps * mult;
+    int unit = DETENT * 256, moved = 0;
+    while (v->acc >= unit) {
+        v->acc -= unit;
+        if (v->sel < v->n - 1) { v->sel++; moved = 1; } else { v->acc = 0; bump(v, 1); break; }
+    }
+    while (v->acc <= -unit) {
+        v->acc += unit;
+        if (v->sel > 0) { v->sel--; moved = 1; } else { v->acc = 0; bump(v, -1); break; }
+    }
+    if (moved) {
+        v->sel_t = S.now; S.clicked = 1;
+        const char *nm = row_name(v, v->sel);
+        if (nm && mult > 384) {
+            char c = nm[0];
+            if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+            S.letter[0] = (c >= 'A' && c <= 'Z') ? c : '#'; S.letter[1] = 0;
+            S.letter_t = S.now;
+        }
+        if (v->kind == V_ALBUMS) { S.glow_from = S.glow; S.glow_to = album_accent(v->ids[v->sel]); S.glow_t = S.now; }
+    }
+}
+
+/* ---------------------------------------------------------------- drawing: pieces */
+
+static void eq_bars(int x, int y, uint32_t c, int a)
+{
+    for (int k = 0; k < 3; k++) {
+        int h = player_playing() ? 3 + ((isin((int)(S.now * (3 + k)) / 4 + k * 300) + 256) * 6 >> 9) : 2 + k % 2 * 2;
+        rrect(x + k * 4, y + 10 - h, 3, h, 1, c, a);
+    }
+}
+
+static void battery(int x, int y, uint32_t c)
+{
+    rrect(x, y, 18, 9, 3, c, 90);
+    rrect(x + 19, y + 3, 2, 3, 1, c, 90);
+    int w = 16 * CLAMP(S.batt, 0, 100) / 100;
+    uint32_t fc = S.charging ? RGB(60, 210, 100) : S.batt <= 20 ? RGB(255, 70, 60) : c;
+    if (w > 0) rrect(x + 1, y + 1, MAX(w, 3), 7, 2, fc, 256);
+    if (S.charging) icon(I_BOLT, x + 7, y + 1, S.batt > 55 ? BG : WHITE, 256);
+}
+
+static void status_items(uint32_t c)
+{
+    char t[8]; char *d = num(t, S.clock_h); *d++ = ':';
+    *d++ = (char)('0' + S.clock_m / 10); *d++ = (char)('0' + S.clock_m % 10); *d = 0;
+    text(&f_small, 8, 11, t, c, 256);
+    battery(LCD_W - 29, 3, c);
+    if (player_track() >= 0)
+        icon(player_playing() ? I_PLAY_S : I_PAUSE_S, LCD_W - 40, 3, c, 200);
+}
+
+static void status_bar(const char *t1, int a1, const char *t2, int a2)
+{
+    fill(0, 0, LCD_W, SB_H, BG);
+    for (int k = 0; k < 6; k++) blend(0, SB_H + k, LCD_W, 1, BG, 220 - k * 36);
+    status_items(TXT);
+    if (t1 && a1 > 0) text_center(&f_small, LCD_W / 2, 11, t1, 92, TXT, a1);
+    if (t2 && a2 > 0) text_center(&f_small, LCD_W / 2, 11, t2, 92, TXT, a2);
+}
+
+static void now_card(int x, int y, int w, int h)
+{
+    int t = player_track(), al = lib_track_album(t);
+    rrect(x, y, w, h, 10, mix(SURF, S.accent, 56), 256);
+    int as = h - 10;
+    art_draw(al, x + 5, y + 5, as, 6, 256);
+    int tx = x + as + 12, tw = w - (tx - x) - 22;
+    text_fit(&f_body, tx, y + h / 2 - 2, lib_track(t), tw, WHITE, 256);
+    text_fit(&f_small, tx, y + h / 2 + 10, lib_artist(lib_album_artist(al)), tw, RGB(205, 205, 215), 256);
+    uint32_t len = player_length(), el = player_elapsed();
+    int pw = w - (tx - x) - 10;
+    rrect(tx, y + h - 6, pw, 2, 1, WHITE, 50);
+    if (len) rrect(tx, y + h - 6, MAX(2, frac(pw, el, len)), 2, 1, WHITE, 220);
+    icon(player_playing() ? I_PAUSE_S : I_PLAY_S, x + w - 15, y + h / 2 - 7, WHITE, 230);
+}
+
+static void toggle_switch(int xr, int y, int on256, uint32_t on_col)
+{
+    int x = xr - 26;
+    rrect(x, y, 26, 14, 7, mix(RGB(58, 58, 66), on_col, on256), 256);
+    int kx = x + 2 + (on256 * 12 >> 8);
+    rrect(kx - 1, y + 2, 12, 12, 6, 0, 60);
+    rrect(kx, y + 2, 10, 10, 5, WHITE, 256);
+}
+
+/* ---------------------------------------------------------------- drawing: rows */
+
+static void draw_row(view_t *v, int i, int y, int h, int t)
+{
+    int sel = i == v->sel;
+    uint32_t c1 = TXT, c2 = mix(TXT2, RGB(232, 232, 240), t), c3 = mix(TXT3, RGB(220, 220, 230), t);
+    char buf[48];
+    switch (v->kind) {
+    case V_HOME: {
+        if (has_card(v) && i == 0) {
+            int in = t * 3 >> 8;
+            now_card(4 + in, y + in, LCD_W - 8 - 2 * in, h - 2 * in);
+            return;
+        }
+        int k = i - v->had_card;
+        rrect(10, y + 3, 16, 16, 5, home_items[k].tile, 256);
+        icon(home_items[k].icon, 12, y + 5, WHITE, 256);
+        text(&f_body, 34, y + 15, home_items[k].label, c1, 256);
+        if (k != 3) icon(I_CHEVRON, LCD_W - 18, y + 7, c3, 256);
+        if (k <= 2) {
+            num(buf, k == 0 ? lib_artists() : k == 1 ? lib_albums() : lib_tracks());
+            text_right(&f_small, LCD_W - 24, y + 15, buf, c3, 256);
+        }
+        return;
+    }
+    case V_ARTISTS:
+        if (sel) marquee(&f_body, 14, y + 15, 136, lib_artist(i), c1, 256, v->sel_t);
+        else text_fit(&f_body, 14, y + 15, lib_artist(i), 136, c1, 256);
+        icon(I_CHEVRON, LCD_W - 18, y + 7, c3, 256);
+        return;
+    case V_TRACKS: {
+        int tr_id = v->ids[i];
+        if (tr_id == player_track()) eq_bars(10, y + 5, t > 128 ? WHITE : S.accent, 256);
+        else { num(buf, lib_track_no(tr_id)); text_right(&f_small, 22, y + 15, buf, c3, 256); }
+        mmss(buf, lib_track_ms(tr_id));
+        int dw = text_right(&f_small, LCD_W - 12, y + 15, buf, c2, 256);
+        int tw = LCD_W - 12 - dw - 6 - 30;
+        if (sel) marquee(&f_body, 30, y + 15, tw, lib_track(tr_id), c1, 256, v->sel_t);
+        else text_fit(&f_body, 30, y + 15, lib_track(tr_id), tw, c1, 256);
+        return;
+    }
+    case V_SONGS: {
+        int tr_id = all_by_title[i], al = lib_track_album(tr_id);
+        int cur = tr_id == player_track(), tw = cur ? 130 : 148;
+        if (sel) marquee(&f_body, 14, y + 13, tw, lib_track(tr_id), c1, 256, v->sel_t);
+        else text_fit(&f_body, 14, y + 13, lib_track(tr_id), tw, c1, 256);
+        char *d = cat(buf, lib_artist(lib_album_artist(al))); d = cat(d, " · "); cat(d, lib_album(al));
+        text_fit(&f_small, 14, y + 24, buf, tw, c2, 256);
+        if (cur) eq_bars(LCD_W - 24, y + 8, t > 128 ? WHITE : S.accent, 256);
+        return;
+    }
+    case V_SETTINGS: {
+        static const char *labels[] = { "Shuffle", "Repeat", "Accent", "Wheel clicks", "Reduce motion" };
+        text(&f_body, 14, y + 15, labels[i], c1, 256);
+        if (i == 1 || i == 2) {
+            const char *val = i == 1 ? repeat_names[player_repeat()] : preset_names[S.accent_mode];
+            int w = text_right(&f_small, LCD_W - 12, y + 15, val, c2, 256);
+            if (i == 2) rrect(LCD_W - 12 - w - 12, y + 7, 8, 8, 4, S.accent_mode ? presets[S.accent_mode] : S.accent, 256);
+            if (i == 2 && t > 128) rrect(LCD_W - 12 - w - 12, y + 7, 8, 8, 4, WHITE, 70);
+        } else {
+            toggle_switch(LCD_W - 12, y + 4, UNQ8(v->knob[i].x), t > 128 ? mix(S.accent, WHITE, 90) : S.accent);
+        }
+        return;
+    }
+    case V_ABOUT: {
+        static const char *labels[] = { "Version", "Device", "SoC", "CPU", "Display", "Songs", "Albums", "Typeface" };
+        static const char *vals[] = { "0.1 preview", "iPod nano 2G", "Samsung S5L8701", "ARM940T · 192 MHz",
+                                      "176×132 · 147 dpi", 0, 0, "Inter" };
+        text(&f_body, 14, y + 15, labels[i], c1, 256);
+        const char *val = vals[i];
+        if (i == 5) { num(buf, lib_tracks()); val = buf; }
+        if (i == 6) { num(buf, lib_albums()); val = buf; }
+        text_right(&f_small, LCD_W - 12, y + 15, val, c2, 256);
+        return;
+    }
+    }
+}
+
+static void draw_header(view_t *v, int y0)
+{
+    if (v->kind != V_TRACKS) { text(&f_title, 12, y0 + 21, v->title, TXT, 256); return; }
+    int al = v->arg;
+    shadow(10, y0 + 6, 48, 48, 7, 150);
+    art_draw(al, 10, y0 + 6, 48, 7, 256);
+    text_fit(&f_body, 66, y0 + 20, lib_album(al), LCD_W - 66 - 10, TXT, 256);
+    char buf[48];
+    char *d = cat(buf, lib_artist(lib_album_artist(al))); d = cat(d, " · "); num(d, lib_album_year(al));
+    if (text_w(&f_small, buf) > LCD_W - 76) cat(buf, lib_artist(lib_album_artist(al)));
+    text_fit(&f_small, 66, y0 + 33, buf, LCD_W - 76, TXT2, 256);
+    uint32_t ms = 0;
+    for (int i = 0; i < v->n; i++) ms += lib_track_ms(v->ids[i]);
+    d = num(buf, v->n); d = cat(d, " songs, "); d = num(d, (int)((ms + 30000) / 60000)); cat(d, " min");
+    text_fit(&f_small, 66, y0 + 46, buf, LCD_W - 76, TXT3, 256);
+}
+
+static int title_alpha(view_t *v)
+{
+    if (v->kind == V_HOME) return 0;
+    if (v->kind == V_ALBUMS) return 256;
+    int s = UNQ8(v->scroll.x), at = v->kind == V_TRACKS ? 30 : 14;
+    return CLAMP((s - at) * 256 / 12, 0, 256);
+}
+
+static void draw_list(view_t *v)
+{
+    fill(0, 0, LCD_W, LCD_H, BG);
+    int sc = UNQ8(v->scroll.x), y0 = SB_H - sc;
+    draw_header(v, y0);
+    if (!v->n) { text_center(&f_body, LCD_W / 2, 70, "Nothing here yet", 160, TXT3, 256); return; }
+    int py = UNQ8(v->pill.x), ph = UNQ8(v->pillh.x);
+    rrect(4, y0 + py, LCD_W - 8, ph, has_card(v) && ph > 30 ? 12 : 8, S.accent, 256);
+    int rh = row_h(v), first = MAX(0, (sc - header_h(v)) / rh - 2), last = MIN(v->n - 1, first + LCD_H / rh + 4);
+    for (int i = first; i <= last; i++) {
+        int top = row_top(v, i), h = row_hh(v, i);
+        int d = ABS(py - top), t = 256 - CLAMP(d * 256 / rh, 0, 256);
+        draw_row(v, i, y0 + top, h, t);
+    }
+    for (int k = 0; k < 10; k++) blend(0, LCD_H - 10 + k, LCD_W, 1, BG, k * 24);
+}
+
+/* ---------------------------------------------------------------- albums carousel */
+
+static int pl(int ad, const int *tab)
+{
+    int k = MIN(ad >> 8, 2), f = ad - (k << 8);
+    if (ad >= 768) return tab[3];
+    return tab[k] + (((tab[k + 1] - tab[k]) * f) >> 8);
+}
+
+static void cover(view_t *v, int i, int pos)
+{
+    static const int size[4] = { 78, 52, 40, 32 }, off[4] = { 0, 62, 106, 140 }, alpha[4] = { 256, 160, 90, 0 };
+    int dist = (i << 8) - pos, ad = ABS(dist);
+    int s = pl(ad, size), o = pl(ad, off), a = pl(ad, alpha);
+    if (a <= 0) return;
+    int cx = LCD_W / 2 + (dist < 0 ? -o : o), x = cx - s / 2, y = 61 - s / 2;
+    int r = s > 60 ? 9 : 6;
+    if (ad < 200) shadow(x, y, s, s, r, (200 - ad) * 200 / 200);
+    art_draw(v->ids[i], x, y, s, r, a);
+}
+
+static void draw_albums(view_t *v)
+{
+    vgrad(0, 0, LCD_W, 112, mix(BG, S.glow, 80), BG, 256);
+    fill(0, 112, LCD_W, LCD_H - 112, BG);
+    if (!v->n) { text_center(&f_body, LCD_W / 2, 70, "No albums", 160, TXT3, 256); return; }
+    int pos = v->pos.x, c = CLAMP((pos + 128) >> 8, 0, v->n - 1);
+    for (int d = 3; d >= 1; d--) {
+        if (c - d >= 0) cover(v, c - d, pos);
+        if (c + d < v->n) cover(v, c + d, pos);
+    }
+    cover(v, c, pos);
+    int a = 256 - CLAMP(ABS(pos - (c << 8)) * 2, 0, 256);
+    int al = v->ids[c];
+    text_center(&f_body, LCD_W / 2, 116, lib_album(al), 160, TXT, a);
+    char buf[48];
+    if (v->arg < 0) cat(buf, lib_artist(lib_album_artist(al)));
+    else num(buf, lib_album_year(al));
+    text_center(&f_small, LCD_W / 2, 128, buf, 160, TXT2, a);
+}
+
+static void draw_view(view_t *v)
+{
+    if (v->kind == V_ALBUMS) draw_albums(v);
+    else draw_list(v);
+}
+
+/* ---------------------------------------------------------------- now playing */
+
+static void ensure_backdrop(int visible)
+{
+    int t = player_track(), al = t >= 0 ? lib_track_album(t) : -1;
+    if (t != S.last_track) { S.last_track = t; S.track_t = S.now; }
+    if (al == S.bd_album) return;
+    if (visible) { for (int i = 0; i < LCD_W * LCD_H; i++) bd_old[i] = bd_new[i]; S.bd_t = S.now; }
+    else S.bd_t = S.now - 10000;
+    art_backdrop(al, bd_new);
+    S.bd_album = al;
+}
+
+static void draw_np(void)
+{
+    int fade = CLAMP((int)(S.now - S.bd_t) * 256 / 450, 0, 256);
+    if (fade < 256) { image(bd_old, LCD_W, LCD_H, 0, 0, 0, 256); image(bd_new, LCD_W, LCD_H, 0, 0, 0, fade); }
+    else image(bd_new, LCD_W, LCD_H, 0, 0, 0, 256);
+    int t = player_track();
+    if (t < 0) return;
+    int al = lib_track_album(t);
+    char buf[48];
+
+    status_items(RGB(235, 235, 240));
+    char *d = num(buf, player_pos() + 1); d = cat(d, " of "); num(d, player_count());
+    text_center(&f_small, LCD_W / 2, 11, buf, 80, RGB(225, 225, 232), 200);
+
+    shadow(9, 22, 64, 64, 9, 190);
+    art_draw(al, 9, 22, 64, 9, 256);
+    int tx = 82, tw = LCD_W - tx - 7;
+    marquee(&f_title, tx, 40, tw, lib_track(t), WHITE, 256, S.track_t);
+    text_fit(&f_body, tx, 56, lib_artist(lib_album_artist(al)), tw, RGB(228, 228, 236), 236);
+    text_fit(&f_small, tx, 70, lib_album(al), tw, RGB(200, 200, 212), 200);
+    int fx = tx;
+    uint32_t ic = mix(S.accent, WHITE, 120);
+    if (player_shuffle()) { icon(I_SHUFFLE, fx, 76, ic, 256); fx += 18; }
+    if (player_repeat()) {
+        icon(I_REPEAT, fx, 77, ic, 256);
+        if (player_repeat() == REPEAT_ONE) text(&f_small, fx + 13, 86, "1", ic, 256);
+    }
+
+    uint32_t len = player_length(), el = S.scrub ? S.scrub_ms : player_elapsed();
+    int vb = UNQ8(S.volbar.x), sv = UNQ8(S.scrubv.x), pa = 256 - vb;
+    int bx = 10, bw = LCD_W - 20, by = 101, th = 3 + (sv * 3 >> 8);
+    int fw = frac(bw, el, len);
+    if (pa > 0) {
+        rrect(bx, by - th / 2, bw, th, 2, WHITE, 64 * pa >> 8);
+        rrect(bx, by - th / 2, MAX(fw, th), th, 2, WHITE, 235 * pa >> 8);
+        if (sv > 0) {
+            int ks = 5 + (sv * 4 >> 8);
+            rrect(bx + fw - ks / 2, by - ks / 2, ks, ks, ks / 2, WHITE, sv * pa >> 8);
+        }
+        mmss(buf, el);
+        text(&f_small, bx, 120, buf, RGB(220, 220, 228), pa);
+        buf[0] = '-'; mmss(buf + 1, len > el ? len - el : 0);
+        text_right(&f_small, bx + bw, 120, buf, RGB(220, 220, 228), pa);
+        int ta = (256 - sv) * pa >> 8;
+        if (ta > 0) {
+            icon(I_PREV, 54, 111, WHITE, ta * 200 >> 8);
+            icon(player_playing() ? I_PAUSE_L : I_PLAY_L, 82, 109, WHITE, ta);
+            icon(I_NEXT, 110, 111, WHITE, ta * 200 >> 8);
+        }
+        if (sv > 0) { mmss(buf, el); text_center(&f_body, LCD_W / 2, 121, buf, 80, WHITE, sv * pa >> 8); }
+    }
+    if (vb > 0) {
+        icon(I_VOLUME, bx, by - 5, WHITE, vb);
+        int vx = bx + 18, vw = bw - 18;
+        rrect(vx, by - 2, vw, 5, 2, WHITE, 64 * vb >> 8);
+        rrect(vx, by - 2, MAX(5, vw * player_volume() / 100), 5, 2, WHITE, 240 * vb >> 8);
+        num(buf, player_volume());
+        text_center(&f_small, LCD_W / 2, 120, buf, 40, RGB(220, 220, 228), vb);
+    }
+}
+
+/* ---------------------------------------------------------------- overlays */
+
+static void draw_overlays(void)
+{
+    int tp = UNQ8(S.toast.x);
+    if (tp > 0) {
+        int w = text_w(&f_small, S.toast_msg) + 32, x = (LCD_W - w) / 2, y = -24 + (tp * 42 >> 8);
+        shadow(x, y, w, 21, 10, 160);
+        rrect(x, y, w, 21, 10, RGB(44, 44, 54), 250);
+        icon(S.toast_icon, x + 9, y + (21 - icon_h(S.toast_icon)) / 2, WHITE, 256);
+        text(&f_small, x + 25, y + 14, S.toast_msg, WHITE, 256);
+    }
+    int lt = (int)(S.now - S.letter_t);
+    if (S.letter[0] && lt < 800) {
+        int a = lt < 500 ? 256 : 256 - (lt - 500) * 256 / 300;
+        shadow(LCD_W / 2 - 27, 44, 54, 54, 14, a * 200 >> 8);
+        rrect(LCD_W / 2 - 27, 44, 54, 54, 14, mix(RGB(40, 40, 50), S.accent, 40), a * 250 >> 8);
+        int w = text_w(&f_huge, S.letter);
+        text(&f_huge, LCD_W / 2 - w / 2, 84, S.letter, WHITE, a);
+    }
+}
+
+/* ---------------------------------------------------------------- input */
+
+static view_t *top(void) { return &vs[depth - 1]; }
+
+static int held(void)
+{
+    if (!S.hold) return 0;
+    if (S.now - S.hold_t > 600) { toast(I_LOCK, "Hold switch is on"); S.hold_t = S.now; }
+    return 1;
+}
+
+void orbit_wheel_touch(int pos)
+{
+    if (pos < 0) { S.wlast = -1; return; }
+    if (S.wlast >= 0) {
+        int d = pos - S.wlast;
+        if (d > WHEEL_STEPS / 2) d -= WHEEL_STEPS;
+        if (d < -WHEEL_STEPS / 2) d += WHEEL_STEPS;
+        S.wpend += d;
+    }
+    S.wlast = pos;
+}
+
+void orbit_wheel_step(int steps) { S.wpend += steps; }
+
+static void np_wheel(int steps)
+{
+    int mult = S.vel > 150 ? MIN(256 * 10, 256 + (S.vel - 150) * 4) : 256;
+    if (S.scrub) {
+        int ms = (int)S.scrub_ms + ((steps * 500 * mult) >> 8);
+        S.scrub_ms = (uint32_t)CLAMP(ms, 0, (int)player_length());
+        S.scrub_t = S.now;
+        return;
+    }
+    int before = player_volume();
+    player_set_volume(before + steps);
+    if (player_volume() != before) S.clicked = 1;
+    S.vol_t = S.now;
+    set(&S.volbar, Q8(256));
+}
+
+void orbit_button(int btn, int down)
+{
+    if (btn == BTN_HOLD) {
+        S.hold = down; S.hold_t = S.now;
+        toast(I_LOCK, down ? "Hold on" : "Unlocked");
+        return;
+    }
+    if (!down || held()) return;
+    int np = S.np_open;
+    switch (btn) {
+    case BTN_MENU:
+        if (np && S.scrub) { S.scrub = 0; set(&S.scrubv, 0); }
+        else if (np) close_np();
+        else pop();
+        break;
+    case BTN_SELECT:
+        if (np) {
+            if (!S.scrub) { S.scrub = 1; S.scrub_ms = player_elapsed(); S.scrub_t = S.now; set(&S.scrubv, Q8(256)); set(&S.volbar, 0); }
+            else { player_seek(S.scrub_ms); S.scrub = 0; set(&S.scrubv, 0); }
+        } else { finish_pop(); activate(top()); }
+        break;
+    case BTN_PLAY:
+        if (player_track() < 0) { play_all(-1); open_np(); }
+        else player_toggle();
+        break;
+    case BTN_NEXT:
+    case BTN_PREV:
+        if (player_track() < 0) break;
+        if (btn == BTN_NEXT) player_next(); else player_prev();
+        if (!np) toast(btn == BTN_NEXT ? I_NEXT : I_PREV, lib_track(player_track()));
+        break;
+    }
+}
+
+/* ---------------------------------------------------------------- frame */
+
+void orbit_set_clock(int h, int m) { S.clock_h = h; S.clock_m = m; }
+void orbit_set_battery(int pct, int charging) { S.batt = pct; S.charging = charging; }
+uint32_t orbit_now(void) { return S.now; }
+
+static int cmp_title(int a, int b)
+{
+    const unsigned char *x = (const unsigned char *)lib_track(a), *y = (const unsigned char *)lib_track(b);
+    for (;; x++, y++) {
+        int p = *x >= 'a' && *x <= 'z' ? *x - 32 : *x, q = *y >= 'a' && *y <= 'z' ? *y - 32 : *y;
+        if (p != q || !p) return p - q;
+    }
+}
+
+void orbit_init(void)
+{
+    S.wlast = -1; S.click_sound = 1; S.batt = 80; S.clock_h = 9; S.clock_m = 41;
+    S.bd_album = -2; S.last_track = -2;
+    S.accent = S.acc_to = S.acc_from = DEFAULT_ACCENT;
+    spring_init(&S.np, 0, SPR_SHEET);
+    spring_init(&S.volbar, 0, SPR_SNAPPY);
+    spring_init(&S.scrubv, 0, SPR_PILL);
+    spring_init(&S.toast, 0, SPR_PILL);
+    spring_init(&tr, Q8(256), SPR_SHEET);
+    int n = MIN(lib_tracks(), 512);
+    for (int i = 0; i < n; i++) {                     /* insertion sort: ~100 titles */
+        int t = i, j = i;
+        while (j > 0 && cmp_title(all_by_title[j - 1], t) > 0) { all_by_title[j] = all_by_title[j - 1]; j--; }
+        all_by_title[j] = t;
+    }
+    push(V_HOME, 0);
+}
+
+void orbit_frame(uint32_t now)
+{
+    int dt = S.last ? (int)(now - S.last) : 16;
+    dt = CLAMP(dt, 0, 100);
+    S.last = S.now = now;
+    int steps = (S.acc_ms + dt) / 4;
+    S.acc_ms = (S.acc_ms + dt) % 4;
+
+    player_tick();
+
+    /* wheel: velocity first (it drives acceleration), then route */
+    int w = S.wpend; S.wpend = 0;
+    if (dt > 0) {
+        int inst = ABS(w) * 1000 / dt;
+        S.vel = w ? (S.vel + inst * 2) / 3 : S.vel * 3 / 4;
+    }
+    if (w && held()) w = 0;
+    if (w) {
+        if (S.np_open) np_wheel(w);
+        else { finish_pop(); list_wheel(top(), w); }
+    }
+    if (S.clicked && S.click_sound) plat_click();
+    S.clicked = 0;
+
+    /* home grows a now-playing card the moment something plays */
+    view_t *home = &vs[0];
+    int hc = player_track() >= 0;
+    if (hc != home->had_card) {
+        home->had_card = hc; home->n = HOME_N + hc;
+        home->sel = CLAMP(home->sel + (hc ? 1 : -1), 0, home->n - 1);
+        if (hc) home->sel = 0;
+        spring_snap(&home->pill, Q8(row_top(home, home->sel)));
+        spring_snap(&home->pillh, Q8(row_hh(home, home->sel)));
+    }
+
+    /* timers */
+    if (S.toast.target && S.now - S.toast_t > 1600) set(&S.toast, 0);
+    if (S.volbar.target && S.now - S.vol_t > 1400) set(&S.volbar, 0);
+    if (S.scrub && S.now - S.scrub_t > 2500) { player_seek(S.scrub_ms); S.scrub = 0; set(&S.scrubv, 0); }
+
+    /* accent colour follows the music (or the chosen preset) */
+    int track = player_track();
+    uint32_t want = S.accent_mode ? presets[S.accent_mode]
+                  : track >= 0 ? (uint32_t)album_accent(lib_track_album(track)) : DEFAULT_ACCENT;
+    if (want != S.acc_to) { S.acc_from = S.accent; S.acc_to = want; S.acc_t = S.now; }
+    int at = S.reduce ? 256 : CLAMP((int)(S.now - S.acc_t) * 256 / 500, 0, 256);
+    S.accent = mix(S.acc_from, S.acc_to, ease_out(at));
+    int gt = S.reduce ? 256 : CLAMP((int)(S.now - S.glow_t) * 256 / 350, 0, 256);
+    S.glow = mix(S.glow_from, S.glow_to, ease_out(gt));
+
+    /* springs */
+    for (int i = MAX(0, depth - 2); i < depth; i++) {
+        view_t *v = &vs[i];
+        retarget(v);
+        spring_step(&v->scroll, steps); spring_step(&v->pill, steps);
+        spring_step(&v->pillh, steps); spring_step(&v->pos, steps);
+        for (int k = 0; k < 6; k++) spring_step(&v->knob[k], steps);
+    }
+    spring_step(&tr, steps); spring_step(&S.np, steps); spring_step(&S.volbar, steps);
+    spring_step(&S.scrubv, steps); spring_step(&S.toast, steps);
+    if (popping && tr.x <= 0) finish_pop();
+
+    /* draw */
+    gfx_reset();
+    int npp = UNQ8(S.np.x);
+    ensure_backdrop(npp > 0);
+    if (npp < 256) {
+        int p = UNQ8(tr.x);
+        view_t *v = top();
+        if (depth >= 2 && p < 256) {
+            view_t *u = &vs[depth - 2];
+            gfx_push(); gfx_translate(-(p * 60 >> 8), 0); draw_view(u); gfx_pop();
+            blend(0, 0, LCD_W, LCD_H, 0, p * 110 >> 8);
+            int x = LCD_W - (LCD_W * p >> 8);
+            for (int k = 1; k <= 4; k++) blend(x - k, 0, 1, LCD_H, 0, (5 - k) * 18 * p >> 8);
+            gfx_push(); gfx_translate(x, 0); draw_view(v); gfx_pop();
+            status_bar(u->title, title_alpha(u) * (256 - p) >> 8, v->title, title_alpha(v) * p >> 8);
+        } else {
+            draw_view(v);
+            status_bar(v->title, title_alpha(v), 0, 0);
+        }
+    }
+    if (npp > 0) {
+        if (npp < 256) blend(0, 0, LCD_W, LCD_H, 0, npp * 140 >> 8);
+        gfx_push();
+        gfx_translate(0, LCD_H - (LCD_H * npp >> 8));
+        for (int k = 1; k <= 5; k++) blend(0, -k, LCD_W, 1, 0, (6 - k) * 22);
+        gfx_clip(0, 0, LCD_W, LCD_H);
+        draw_np();
+        gfx_pop();
+    }
+    draw_overlays();
+}

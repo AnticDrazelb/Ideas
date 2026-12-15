@@ -1,0 +1,151 @@
+# ORBIT
+
+*A modern operating system for the iPod nano (2nd gen): 4 GB, a 1.5″ screen of
+176×132 pixels, a 192 MHz ARM9, and the click wheel. Named after what your thumb does.*
+
+The working simulator and the code are in `orbit/`.
+
+---
+
+## The honest answer first
+
+Yes. But "OS" covers two very different jobs, and only one of them is worth redoing.
+
+**The bottom half** is everything between the battery and a pixel. It boots past
+Apple's firmware, reads the NAND flash through Apple's translation layer, drives
+the LCD controller, reads the capacitive wheel, feeds the WM8975 audio codec, and
+handles USB, charging and the clock. On this player that work already exists, built
+by reverse engineering over years: the freemyipod project's emCORE bootloader and
+Rockbox's nano 2G port. Rockbox's target config for this model lists drivers for
+every one of those parts. Writing it again from scratch would be years of work, and
+it's invisible when it works. Nobody would see the difference.
+
+**The top half** is everything you see and touch, and that's where both existing
+choices show their age. Apple's firmware is a 2006 interface, frozen in place.
+Rockbox is remarkable engineering with a themeable screen, but under any theme it's
+a 2000s menu system: bitmap fonts, lists that jump a row at a time, no motion.
+
+**ORBIT is a new top half.** It's a freestanding C interface that draws every pixel
+itself and sits on Rockbox's drivers, codecs and tag database. That's the split
+that gets a modern-feeling player onto this hardware this year, not in five.
+
+---
+
+## What "modern" means at 176×132
+
+Modern isn't a look. It's a handful of behaviours, and each one has to be built
+for a 192 MHz CPU with no floating point:
+
+**1. Nothing jumps.** Every moving thing is a damped spring with a target: the
+selection pill, list scroll, screen pushes, the Now Playing sheet, toggle knobs,
+toasts. Input only moves targets, and the frame loop steps the springs on fixed
+4 ms ticks. So motion is identical at 25 fps on the device and 60 in a browser,
+every animation can be interrupted mid-flight, and a fast spin produces motion
+that catches up instead of a slideshow. It's integer maths throughout: a spring step
+is a few long multiplies, which the ARM940T does in hardware.
+
+**2. Real type.** Inter, rasterised to 4-bit anti-aliased masks at 10, 13, 18 and
+36 px, with advances kept in 1/16 px so the spacing survives at small sizes. Lists
+open on a large title that collapses into the status bar as you scroll. A long
+title on the selected row glides sideways with feathered edges instead of being
+cut off with "…".
+
+**3. The music sets the colour.** The accent (selection pill, switches, the
+now-playing card) is pulled from the cover of whatever's playing, and crossfades
+when the song changes. Now Playing sits on a blurred, saturated wash of the cover.
+The "blur" is nearly free: average the cover down to a 4×3 grid, then stretch it
+back over the screen.
+
+**4. No banding.** RGB565 has 32 levels of red. Every gradient and backdrop is
+ordered-dithered from 8 bits per channel, and on this screen that's the biggest
+single difference between "old embedded UI" and "modern".
+
+**5. Cheap depth.** Rounded corners with anti-aliased coverage masks, and soft
+shadows made of three nearly transparent rounded rects, painted only where the
+object above them doesn't cover.
+
+**6. The wheel is the interface.** ORBIT reads the sensor's absolute position (96
+steps per turn, the same thing Rockbox's `wheel_status()` returns) and builds its
+own feel on top:
+- 4 steps per row, which is 24 rows per turn
+- velocity-based acceleration on long lists: spin faster and each detent covers more rows
+- a big fast-scroll letter
+- rubber-band at the ends
+- a tick per row
+
+In Now Playing the wheel is volume. Press select and it becomes a scrubber.
+
+---
+
+## Does the hardware keep up?
+
+Measured, not guessed:
+
+| | |
+|---|---|
+| Code, fonts and icons | 61 KB |
+| Static RAM | 229 KB (framebuffer, two backdrops, a cover cache) |
+| **Total** | **291 KB of the 512 KB Rockbox gives a plugin on this target** |
+
+Per-frame cost, as instructions on the ARMv4T instruction set counted under qemu,
+is in `orbit/README.md`. The first pass found the album carousel at 3.8 million
+instructions per moving frame and Now Playing at 2.3 million while idle. Both were
+mostly waste: shadows painted under covers, and two software divides per text
+pixel in the marquee fade. The table there has the numbers after fixing them.
+
+The rough translation: at 192 MHz, even at 2 cycles per instruction, a
+1-million-instruction frame is about 10 ms. A 30 fps UI then costs about a third of
+the CPU at most, with the rest left for decoding audio. That's an estimate. SDRAM
+wait states, the 4 KB caches and the LCD transfer haven't been measured on a real
+iPod.
+
+---
+
+## Getting it onto the iPod (not done yet)
+
+1. **Install emCORE and Rockbox on the nano 2G.** This is existing community work
+   and the risky step: it replaces the boot chain. I haven't done an install. Follow
+   the current freemyipod and Rockbox instructions, and don't trust a summary.
+
+2. **Run ORBIT as a Rockbox plugin.** `src/` stays as it is. A new `plat_rockbox.c`
+   of a couple of hundred lines maps the platform contract onto Rockbox's plugin API.
+   The functions below are all present in Rockbox's `plugin.h` for this target:
+
+   | ORBIT needs | Rockbox gives |
+   |---|---|
+   | wheel position | `wheel_status()` (0–95, or -1 when untouched); `wheel_send_events(false)` so Rockbox doesn't also scroll |
+   | buttons, hold | `button_get_w_tmo()`, `button_hold()` |
+   | show a frame | `lcd_bitmap(fb, 0, 0, 176, 132)` + `lcd_update()` |
+   | transport | `audio_play / pause / resume / next / prev`, `audio_current_track()` for elapsed and length |
+   | queue | `playlist_create`, `playlist_insert_track` |
+   | library | `tagcache_search`, `tagcache_get_next`, `tagcache_retrieve` |
+   | clock, battery, time | `get_time()`, `battery_level()`, `current_tick` |
+   | speed when animating | `cpu_boost(true/false)` |
+   | album art | the target has `HAVE_ALBUMART` and `HAVE_JPEG`; covers get scaled to 80×80 into the existing LRU |
+
+3. **Make it the shell.** Once it's solid as a plugin, fork Rockbox's `apps/` to
+   boot straight into ORBIT and keep Rockbox for everything underneath.
+
+---
+
+## What could still go wrong
+
+- **LCD bandwidth.** If pushing 46 KB per frame is slow, send dirty rectangles
+  instead. The core already knows which regions moved.
+- **Sharing the CPU with codecs.** MP3 and AAC decoding use the same CPU. Cap the UI
+  at 30 fps, and render nothing when nothing moves. Idle detection isn't written yet.
+- **Wheel feel.** 4 steps per row and the acceleration curve were tuned with a mouse
+  and a keyboard, not a thumb on capacitive plastic.
+- **Library scale.** Views hold up to 128 ids, which is fine for albums and artists.
+  A 2,000-song list has to page from tagcache instead of loading ids up front.
+- **Real covers.** Decoding JPEG art costs time. Do it once per album into the
+  cache, never during a frame.
+
+---
+
+## Why bother
+
+A nano 2G is a 4 GB, 40-gram, twenty-year-old player with a battery that lasts
+all day and a wheel that's still the best physical scroller anyone has shipped.
+The hardware isn't the dated part. The software is, and software is the part you
+can change.

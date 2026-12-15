@@ -1,0 +1,71 @@
+// Drives the simulator through its main screens and saves the LCD at 3x.
+// usage: node tools/shots.js <outdir>
+const { chromium } = require('playwright');
+const path = require('path'), fs = require('fs');
+const out = process.argv[2] || path.join(__dirname, '../build/shots');
+fs.mkdirSync(out, { recursive: true });
+
+(async () => {
+  const b = await chromium.launch();
+  const p = await b.newPage({ viewport: { width: 1100, height: 900 } });
+  const errs = [];
+  p.on('pageerror', e => errs.push(String(e)));
+  p.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });
+  await p.goto('file://' + path.join(__dirname, '../index.html'));
+  await p.waitForFunction(() => window.orbit);
+  await p.evaluate(() => { window.orbit.sim_clock(9, 41); });
+  const wait = ms => p.waitForTimeout(ms);
+  const key = async (k, n = 1, gap = 90) => { for (let i = 0; i < n; i++) { await p.keyboard.press(k); await wait(gap); } };
+  const shot = async name => {
+    const url = await p.evaluate(() => {
+      const src = document.getElementById('lcd'), c = document.createElement('canvas');
+      c.width = 528; c.height = 396; const x = c.getContext('2d');
+      x.imageSmoothingEnabled = false; x.drawImage(src, 0, 0, 528, 396);
+      return c.toDataURL('image/png');
+    });
+    fs.writeFileSync(path.join(out, name + '.png'), Buffer.from(url.split(',')[1], 'base64'));
+  };
+  const step = s => p.evaluate(n => window.orbit.sim_wheel_step(n), s);
+
+  await wait(500); await shot('01-home');
+  await key('ArrowDown', 1); await wait(500);
+  await key('Enter'); await wait(150); await shot('02-push-midflight');
+  await wait(600); await shot('03-albums');
+  await key('ArrowDown', 3, 140); await wait(80); await shot('04-albums-moving');
+  await wait(600); await shot('05-albums-settled');
+  await key('Enter'); await wait(700); await shot('06-tracks');
+  await key('ArrowDown', 2); await wait(500);
+  await key('Enter'); await wait(220); await shot('07-np-opening');
+  await wait(900); await p.evaluate(() => window.orbit.sim_seek(83000)); await wait(100); await shot('08-now-playing');
+  await step(10); await wait(200); await shot('09-volume');
+  await wait(1800);
+  await key('Enter'); await step(30); await wait(300); await shot('10-scrub');
+  await key('Escape'); await wait(200);
+  await key('Escape'); await wait(800); await shot('11-tracks-playing');
+  await key('Escape'); await wait(600); await key('Escape'); await wait(800); await shot('12-home-card');
+  await key('ArrowDown', 3); await wait(500); await key('Enter'); await wait(700); await shot('13-songs');
+  for (let i = 0; i < 14; i++) { await step(12); await wait(16); }
+  await shot('14-songs-fastspin'); await wait(900); await shot('15-songs-scrolled');
+  await key('Escape'); await wait(700);
+  await key('ArrowDown', 2); await wait(400); await key('Enter'); await wait(700);
+  await key('ArrowDown', 2); await wait(400); await key('Enter'); await wait(100); await key('Enter'); await wait(500);
+  await shot('16-settings');
+  await key('Escape'); await wait(700); await key('ArrowUp', 4); await wait(400); await key('Enter'); await wait(700);
+  await shot('17-artists');
+  // the wheel itself: drag a real circle, clockwise, about two-thirds of a turn
+  const wb = await p.locator('#wheel').boundingBox();
+  const cx = wb.x + wb.width / 2, cy = wb.y + wb.height / 2, R = wb.width * 0.38;
+  await p.mouse.move(cx, cy - R); await p.mouse.down();
+  for (let a = 0; a <= 240; a += 8) {
+    const t = a * Math.PI / 180; await p.mouse.move(cx + R * Math.sin(t), cy - R * Math.cos(t)); await wait(20);
+  }
+  await p.mouse.up(); await wait(500); await shot('18-artists-wheel-drag');
+  // a tap on the MENU label is a button press, not a scroll
+  await p.mouse.click(cx, cy - R); await wait(700); await shot('19-menu-tap');
+  await key('ArrowDown', 1); await wait(300); await key('Enter'); await wait(700);
+  await key('ArrowDown', 5); await wait(400); await key('Enter'); await wait(700); await shot('20-artist-albums');
+  await p.keyboard.press('h'); await wait(450); await shot('21-hold');
+  await p.screenshot({ path: path.join(out, '00-page.png') });
+  console.log(errs.length ? 'ERRORS:\n' + errs.join('\n') : 'no console errors');
+  await b.close();
+})();
