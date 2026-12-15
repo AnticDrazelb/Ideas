@@ -108,30 +108,36 @@ so 30 fps still holds while it lasts. That's an estimate. SDRAM wait states, the
 
 ---
 
-## Getting it onto the iPod (not done yet)
+## Getting it onto the iPod
 
-1. **Install emCORE and Rockbox on the nano 2G.** This is existing community work
-   and the risky step: it replaces the boot chain. I haven't done an install. Follow
-   the current freemyipod and Rockbox instructions, and don't trust a summary.
+Done as a Rockbox plugin. The steps are in [`orbit/INSTALL.md`](orbit/INSTALL.md),
+and a ready-made build is in `orbit/dist/`.
 
-2. **Run ORBIT as a Rockbox plugin.** `src/` stays as it is. A new `plat_rockbox.c`
-   of a couple of hundred lines maps the platform contract onto Rockbox's plugin API.
-   The functions below are all present in Rockbox's `plugin.h` for this target:
+1. **Rockbox on the nano 2G.** Rockbox Utility installs the bootloader. For this
+   model it renames Apple's firmware image and boots Rockbox in front of it (dual
+   boot, reversible), so emCORE isn't needed. The iPod has to be FAT32.
+
+2. **ORBIT as a plugin.** `src/` is unchanged apart from size switches.
+   `orbit/rockbox/orbit_rb.c` maps the platform contract onto Rockbox's plugin API:
 
    | ORBIT needs | Rockbox gives |
    |---|---|
    | wheel position | `wheel_status()` (0–95, or -1 when untouched); `wheel_send_events(false)` so Rockbox doesn't also scroll |
-   | buttons, hold | `button_get_w_tmo()`, `button_hold()` |
-   | show a frame | `lcd_bitmap(fb, 0, 0, 176, 132)` + `lcd_update()` |
-   | transport | `audio_play / pause / resume / next / prev`, `audio_current_track()` for elapsed and length |
-   | queue | `playlist_create`, `playlist_insert_track` |
-   | library | `tagcache_search`, `tagcache_get_next`, `tagcache_retrieve` |
-   | clock, battery, time | `get_time()`, `battery_level()`, `current_tick` |
-   | speed when animating | `cpu_boost(true/false)` |
-   | album art | the target has `HAVE_ALBUMART` and `HAVE_JPEG`; covers get scaled to 80×80 into the existing LRU |
+   | buttons, hold | `button_status()` edges, `button_hold()`; events drained through `default_event_handler()` for USB |
+   | show a frame | `lcd_bitmap(fb, 0, 0, 176, 132)` + `lcd_update()`, skipped while the backlight is off |
+   | transport | `audio_pause / resume / next / prev / ff_rewind`, `audio_current_track()` for elapsed, length and which song |
+   | queue | `playlist_create`, `playlist_insert_track`, `playlist_start`; ORBIT shuffles before handing over, so the order matches |
+   | library | `tagcache_search` / `retrieve` / `get_numeric`, read once, ids sorted alphabetically |
+   | album art | `search_albumart_files`, `read_jpeg_file` / `read_bmp_file`, `clip_jpeg_fd` for embedded JPEGs; 64×64, cached in `/.rockbox/orbit/` |
+   | clock, battery, volume | `get_time()`, `battery_level()`, `charging_state()`, `sound_set(SOUND_VOLUME)` within the volume limit |
+   | speed when animating | `cpu_boost()` while the wheel or buttons are in use |
 
-3. **Make it the shell.** Once it's solid as a plugin, fork Rockbox's `apps/` to
-   boot straight into ORBIT and keep Rockbox for everything underneath.
+3. **Make it the shell.** Rockbox can already open a plugin as its start screen, so
+   ORBIT can be the first thing you see without forking `apps/`. Hold MENU to reach
+   Rockbox's own menus.
+
+Tested in Rockbox's nano 2G simulator, built from the same source as the device
+build. Not yet run on physical hardware.
 
 ---
 
@@ -139,14 +145,16 @@ so 30 fps still holds while it lasts. That's an estimate. SDRAM wait states, the
 
 - **LCD bandwidth.** If pushing 46 KB per frame is slow, send dirty rectangles
   instead. The core already knows which regions moved.
-- **Sharing the CPU with codecs.** MP3 and AAC decoding use the same CPU. Cap the UI
-  at 30 fps, and render nothing when nothing moves. Idle detection isn't written yet.
+- **Sharing the CPU with codecs.** MP3 and AAC decoding use the same CPU. The plugin
+  runs at about 30 fps while you're touching it, drops to 12 fps when idle, and
+  draws nothing while the backlight is off.
 - **Wheel feel.** 4 steps per row and the acceleration curve were tuned with a mouse
   and a keyboard, not a thumb on capacitive plastic.
-- **Library scale.** Views hold up to 128 ids, which is fine for albums and artists.
-  A 2,000-song list has to page from tagcache instead of loading ids up front.
-- **Real covers.** Decoding JPEG art costs time. Do it once per album into the
-  cache, never during a frame.
+- **Library scale.** Up to about 2,100 songs fit in the plugin's memory, twice what
+  a 4 GB nano holds. Reading them from the database takes a moment each time ORBIT
+  opens. Caching the library on disk would remove that wait.
+- **Real covers.** Decoding is done between frames, one album at a time, and saved
+  so it happens once per album. Progressive JPEGs don't decode in Rockbox.
 
 ---
 

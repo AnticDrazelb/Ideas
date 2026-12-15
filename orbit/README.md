@@ -5,6 +5,9 @@ freestanding C, at the screen's real 176×132.*
 
 The idea and the case for it are in `../orbit.md`. This folder is the thing itself.
 
+**To put it on your iPod, see [`INSTALL.md`](INSTALL.md).** ORBIT runs as a Rockbox
+plugin. `dist/` holds a ready-made Rockbox build for the nano 2G with ORBIT included.
+
 **`index.html` is the simulator.** One file of about 120 KB with no network, no
 dependencies and no build step at runtime. Open it in a browser. The core is the
 same C that would run on the iPod, compiled to WebAssembly without Emscripten or a
@@ -51,6 +54,14 @@ src/
   assets.[ch] generated: Inter at 10/13/18/36 px + 18 icons, as 4-bit masks
   rt.c        memset/memcpy/memmove. That's the entire libc.
   sim.c       the simulator platform: fictional catalogue, painted covers, fake clock
+rockbox/
+  orbit_rb.c  the iPod platform, as a Rockbox plugin: wheel and buttons in, LCD out,
+              the library from Rockbox's database, playback through Rockbox's
+              playlist, cover art (folder or embedded JPEG/BMP) with a disk cache
+  orbit.make, SOURCES   the plugin's build rules inside Rockbox's tree
+  add-to-rockbox.sh     copies ORBIT into a Rockbox checkout and registers it
+dist/
+  orbit-rockbox-ipodnano2g.zip   Rockbox for the nano 2G with orbit.rock (see INSTALL.md)
 tools/
   mkassets.py rasterises the fonts and icons (Pillow + the Inter OTFs)
   build.sh    assets → wasm → ARM940T compile check → index.html
@@ -85,8 +96,15 @@ node tools/shots.js build/shots  # needs Playwright
 
 ## Numbers
 
-Measured from the ARM940T build (`armv4t`, `-Os`; KB = 1024 bytes), which is a
-compile check, not a bootable image:
+**On the iPod** (the real plugin, built with Rockbox's toolchain at `-O2`): `orbit.rock` takes
+72 KB of code and 153 KB of static RAM, 225 KB of the 512 KB plugin buffer in all.
+The device build uses 64 px covers, no second backdrop (Now Playing fades in from
+black instead of crossfading), and 8 half-size covers in RAM. The rest of the buffer
+holds the library (up to about 2,100 songs), ten 64 px covers and the JPEG decoder's
+workspace.
+
+The core on its own, measured from the ARM940T compile check (`armv4t`, `-Os`; KB = 1024
+bytes) with the simulator's settings:
 
 | | |
 |---|---|
@@ -131,15 +149,27 @@ measured on hardware.
 
 ## Status
 
-**Done:** the interface, end to end, in the simulator. That's home with a live
-now-playing card, artists, an album carousel, album track lists, all songs with
-accelerated scrolling and a fast-scroll letter, Now Playing (blurred backdrop,
-volume, scrubbing), settings (shuffle, repeat, accent colour, wheel clicks, reduce
-motion), hold, and toasts. The core compiles cleanly for the target CPU and fits
-its memory budget.
+**Done:**
+- The interface, end to end:
+  - home with a live now-playing card, artists, an album carousel, album track
+    lists, and all songs with accelerated scrolling and a fast-scroll letter
+  - Now Playing (blurred backdrop, volume, scrubbing)
+  - settings (shuffle, repeat, accent colour, wheel clicks, reduce motion), hold,
+    and toasts
+- The Rockbox plugin (`rockbox/`), which runs it on the iPod with:
+  - the real library from Rockbox's database
+  - real playback through Rockbox: queue, shuffle, repeat, volume, seek, auto-advance
+  - cover art from folder images or embedded in the files, cached on disk
+  - the iPod's absolute wheel position
+  - USB, backlight and power handling
+- Testing in Rockbox's own nano 2G simulator, which is real Rockbox firmware
+  compiled for a PC:
+  - tagged MP3s, playback, all screens, leaving and re-entering, and booting
+    straight into ORBIT
+  - a 2,400-song library under the iPod's real memory budget
 
-**Not done:** running on an iPod. The next step is `plat_rockbox.c`, a Rockbox
-plugin that hosts this core. `../orbit.md` covers what it maps to, and what's
-unknown until it runs on a real one.
+**Not yet:** a run on physical hardware. What only an iPod can show is how the wheel
+feels at its sampling rate, the real frame times (the numbers above are instruction
+counts), and how long the library takes to load from its flash.
 
 Inter is © The Inter Project Authors, SIL Open Font License 1.1.

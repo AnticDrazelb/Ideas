@@ -1,6 +1,6 @@
 /* What the core asks of the platform underneath it. The simulator fakes all of
  * this with a clock; on the iPod each call maps onto Rockbox's playback engine
- * (see ../README.md, "Getting it onto the iPod"). */
+ * (see ../../orbit.md, "Getting it onto the iPod", and ../rockbox/orbit_rb.c). */
 #ifndef ORBIT_PLAT_H
 #define ORBIT_PLAT_H
 #include <stdint.h>

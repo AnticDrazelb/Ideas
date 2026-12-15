@@ -5,7 +5,9 @@
 #define ORBIT_LIB_H
 #include <stdint.h>
 
-#define ART 80              /* album art masters are ART x ART RGB565 */
+#ifndef ART
+#define ART 80              /* album art masters are ART x ART RGB565 (64 on the iPod) */
+#endif
 
 int         lib_artists(void);
 const char *lib_artist(int a);

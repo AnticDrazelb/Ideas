@@ -8,7 +8,10 @@
 #include "assets.h"
 
 #define HALF (ART / 2)
-#define CACHE 24
+#ifndef ORBIT_HALF_CACHE
+#define ORBIT_HALF_CACHE 24
+#endif
+#define CACHE ORBIT_HALF_CACHE
 
 /* Half-size copies (box filtered) so small draws never sample the master at
  * more than 2:1. A tiny LRU: the device can't hold every album at once. */

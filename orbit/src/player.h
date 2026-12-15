@@ -2,7 +2,7 @@
 #define ORBIT_PLAYER_H
 #include <stdint.h>
 
-enum { REPEAT_OFF, REPEAT_ALL, REPEAT_ONE };
+enum { PL_REPEAT_OFF, PL_REPEAT_ALL, PL_REPEAT_ONE };
 
 void     player_play(const int *ids, int n, int start);
 void     player_toggle(void);

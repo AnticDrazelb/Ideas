@@ -18,6 +18,12 @@
 #define DETENT  4               /* wheel positions per list row: 24 rows per turn */
 #define MAXV    8
 #define MAXIDS  128
+#ifndef ORBIT_MAX_TRACKS
+#define ORBIT_MAX_TRACKS 512
+#endif
+#ifndef ORBIT_MAX_ALBUMS
+#define ORBIT_MAX_ALBUMS 256
+#endif
 
 #define BG      RGB(9, 9, 13)
 #define SURF    RGB(30, 30, 38)
@@ -60,9 +66,13 @@ static struct {
     char letter[2];
 } S;
 
-static uint16_t bd_new[LCD_W * LCD_H], bd_old[LCD_W * LCD_H];
-static int32_t accent_cache[256];
-static int all_by_title[512];
+static uint16_t bd_new[LCD_W * LCD_H];
+#ifndef ORBIT_LOWMEM
+static uint16_t bd_old[LCD_W * LCD_H];
+#endif
+static int32_t accent_cache[ORBIT_MAX_ALBUMS];
+static int all_by_title[ORBIT_MAX_TRACKS];
+static int n_titles;
 
 /* ---------------------------------------------------------------- helpers */
 
@@ -136,7 +146,7 @@ static void marquee(const font_t *f, int x, int y, int w, const char *s, uint32_
 static int32_t album_accent(int al)
 {
     if (al < 0) return DEFAULT_ACCENT;
-    if (al < 256) {
+    if (al < ORBIT_MAX_ALBUMS) {
         if (!accent_cache[al]) accent_cache[al] = (int32_t)art_accent(al, DEFAULT_ACCENT) | (int32_t)0x1000000;
         return accent_cache[al] & 0xFFFFFF;
     }
@@ -235,7 +245,7 @@ static void push(int kind, int arg)
         else { v->n = lib_artist_albums(arg, v->ids, MAXIDS); v->title = lib_artist(arg); }
         break;
     case V_TRACKS:   v->n = lib_album_tracks(arg, v->ids, MAXIDS); v->title = lib_album(arg); break;
-    case V_SONGS:    v->n = lib_tracks(); v->title = "Songs"; break;
+    case V_SONGS:    v->n = n_titles; v->title = "Songs"; break;
     case V_SETTINGS: v->n = 5; v->title = "Settings"; break;
     case V_ABOUT:    v->n = 8; v->title = "About"; break;
     }
@@ -279,8 +289,7 @@ static void close_np(void)
 
 static void play_all(int first)
 {
-    int n = lib_tracks();
-    player_play(all_by_title, n, first);
+    if (n_titles) player_play(all_by_title, n_titles, first);
 }
 
 static void activate(view_t *v)
@@ -294,7 +303,8 @@ static void activate(view_t *v)
         else if (i == 1) push(V_ALBUMS, -1);
         else if (i == 2) push(V_SONGS, 0);
         else if (i == 3) {
-            char m[40]; char *d = cat(m, "Shuffling "); d = num(d, lib_tracks()); cat(d, " songs");
+            if (!n_titles) return;
+            char m[40]; char *d = cat(m, "Shuffling "); d = num(d, n_titles); cat(d, " songs");
             player_set_shuffle(1);
             play_all(-1);
             toast(I_SHUFFLE, m);
@@ -596,8 +606,12 @@ static void ensure_backdrop(int visible)
     int t = player_track(), al = t >= 0 ? lib_track_album(t) : -1;
     if (t != S.last_track) { S.last_track = t; S.track_t = S.now; }
     if (al == S.bd_album) return;
+#ifndef ORBIT_LOWMEM
     if (visible) { for (int i = 0; i < LCD_W * LCD_H; i++) bd_old[i] = bd_new[i]; S.bd_t = S.now; }
     else S.bd_t = S.now - 10000;
+#else
+    S.bd_t = visible ? S.now : S.now - 10000;     /* no room for two: fade up from dark */
+#endif
     art_backdrop(al, bd_new);
     S.bd_album = al;
 }
@@ -605,7 +619,11 @@ static void ensure_backdrop(int visible)
 static void draw_np(void)
 {
     int fade = CLAMP((int)(S.now - S.bd_t) * 256 / 450, 0, 256);
+#ifndef ORBIT_LOWMEM
     if (fade < 256) { image(bd_old, LCD_W, LCD_H, 0, 0, 0, 256); image(bd_new, LCD_W, LCD_H, 0, 0, 0, fade); }
+#else
+    if (fade < 256) { fill(0, 0, LCD_W, LCD_H, 0); image(bd_new, LCD_W, LCD_H, 0, 0, 0, fade); }
+#endif
     else image(bd_new, LCD_W, LCD_H, 0, 0, 0, 256);
     int t = player_track();
     if (t < 0) return;
@@ -627,7 +645,7 @@ static void draw_np(void)
     if (player_shuffle()) { icon(I_SHUFFLE, fx, 76, ic, 256); fx += 18; }
     if (player_repeat()) {
         icon(I_REPEAT, fx, 77, ic, 256);
-        if (player_repeat() == REPEAT_ONE) text(&f_small, fx + 13, 86, "1", ic, 256);
+        if (player_repeat() == PL_REPEAT_ONE) text(&f_small, fx + 13, 86, "1", ic, 256);
     }
 
     uint32_t len = player_length(), el = S.scrub ? S.scrub_ms : player_elapsed();
@@ -765,6 +783,13 @@ void orbit_button(int btn, int down)
 void orbit_set_clock(int h, int m) { S.clock_h = h; S.clock_m = m; }
 void orbit_set_battery(int pct, int charging) { S.batt = pct; S.charging = charging; }
 uint32_t orbit_now(void) { return S.now; }
+void orbit_hint(const char *msg) { toast(I_INFO, msg); }
+
+void orbit_art_ready(int al)
+{
+    if (al >= 0 && al < ORBIT_MAX_ALBUMS) accent_cache[al] = 0;
+    if (al == S.bd_album) S.bd_album = -2;          /* rebuild the backdrop with the real cover */
+}
 
 static int cmp_title(int a, int b)
 {
@@ -785,11 +810,21 @@ void orbit_init(void)
     spring_init(&S.scrubv, 0, SPR_PILL);
     spring_init(&S.toast, 0, SPR_PILL);
     spring_init(&tr, Q8(256), SPR_SHEET);
-    int n = MIN(lib_tracks(), 512);
-    for (int i = 0; i < n; i++) {                     /* insertion sort: ~100 titles */
-        int t = i, j = i;
-        while (j > 0 && cmp_title(all_by_title[j - 1], t) > 0) { all_by_title[j] = all_by_title[j - 1]; j--; }
-        all_by_title[j] = t;
+    int n = n_titles = MIN(lib_tracks(), ORBIT_MAX_TRACKS);
+    for (int i = 0; i < n; i++) all_by_title[i] = i;
+    /* heapsort: in place, O(n log n), fine for a few thousand titles on an ARM9 */
+    int *a = all_by_title;
+    for (int start = n / 2 - 1, end = n - 1; end > 0;) {
+        int root;
+        if (start >= 0) root = start--;
+        else { int t = a[0]; a[0] = a[end]; a[end] = t; end--; root = 0; }
+        for (;;) {
+            int c = 2 * root + 1;
+            if (c > end) break;
+            if (c + 1 <= end && cmp_title(a[c], a[c + 1]) < 0) c++;
+            if (cmp_title(a[root], a[c]) >= 0) break;
+            int t = a[root]; a[root] = a[c]; a[c] = t; root = c;
+        }
     }
     push(V_HOME, 0);
 }

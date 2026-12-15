@@ -64,7 +64,7 @@ void player_next(void)
 {
     if (qpos < 0) return;
     if (qpos + 1 < qn) start(qpos + 1);
-    else if (repeat == REPEAT_ALL) { reorder(-1); start(0); }
+    else if (repeat == PL_REPEAT_ALL) { reorder(-1); start(0); }
     else { playing = 0; plat_audio_pause(1); plat_audio_seek(0); }
 }
 
@@ -80,7 +80,7 @@ void player_seek(uint32_t ms) { if (qpos >= 0) plat_audio_seek(ms); }
 void player_tick(void)
 {
     if (!player_playing() || !plat_audio_ended()) return;
-    if (repeat == REPEAT_ONE) start(qpos);
+    if (repeat == PL_REPEAT_ONE) start(qpos);
     else player_next();
 }
 
