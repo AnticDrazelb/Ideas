@@ -17,6 +17,14 @@ remove Rockbox completely.
 - [Rockbox Utility](https://www.rockbox.org/wiki/RockboxUtility), the official
   installer. It's used only to add the Rockbox bootloader.
 
+> **Already running Rockbox?** Skip steps 0 and 1. In step 2, unzip over your
+> existing install and answer *Yes to all* when asked to overwrite. This is
+> Rockbox's normal way to update, and your settings, database and music are kept.
+> Copying `orbit.rock` on its own won't work unless your Rockbox is this exact build:
+> Rockbox refuses a plugin built for a different plugin API version ("Incompatible
+> plugin version"). If ORBIT then says there's no database, run *Initialize Now*
+> once (step 3).
+
 ---
 
 ## 0. Check the iPod's format
