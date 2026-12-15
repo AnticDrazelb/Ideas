@@ -97,18 +97,31 @@ compile check, not a bootable image:
 Instructions per frame, counted on the ARMv4T instruction set under qemu
 (`tools/bench.sh`):
 
-| scenario | first pass |
-|---|---:|
-| home, idle | 427,550 |
-| Songs, spinning fast | 670,289 |
-| album carousel, moving | 3,807,178 |
-| Now Playing, steady | 2,294,729 |
-| Now Playing, track change (worst frame) | 5,937,904 |
-| Now Playing, crossfade (avg of 12) | 3,640,491 |
-| push transition (avg of 8) | 923,408 |
+| scenario | first pass | now |
+|---|---:|---:|
+| home, idle | 427,550 | **397,825** |
+| Songs, spinning fast | 670,289 | **567,755** |
+| album carousel, moving | 3,807,178 | **1,929,717** |
+| Now Playing, steady | 2,294,729 | **883,491** |
+| Now Playing, track change (worst frame) | 5,937,904 | **2,746,624** |
+| Now Playing, crossfade (avg of 12) | 3,640,491 | **1,958,670** |
+| push transition (avg of 8) | 923,408 | **812,137** |
 
-The first pass found two screens far heavier than the rest. Both have since been
-optimized, and the re-measured numbers are being added here.
+The first pass found two screens far heavier than the rest, and both were mostly
+waste:
+- The marquee's feathered edge did two software divisions per text pixel. It now
+  does one per call.
+- Shadows were painted in full under the covers that hide them.
+- The carousel dimmed every cover with a second pass.
+- Scaled images recomputed per-column sample positions on every row.
+- Opaque full-screen blits went through the per-pixel blending path.
+- Dither was computed per pixel instead of once per 4-pixel pattern.
+- The backdrop did a full bilinear lookup per pixel instead of stepping across.
+
+As a rough guide, at 192 MHz and a pessimistic 2 cycles per instruction, steady
+screens take 4–9 ms. The heaviest motion (the carousel moving, the backdrop
+crossfade) takes about 20 ms, so 30 fps holds, though not with much room to spare
+during those few hundred milliseconds.
 
 These are instruction counts, not timings. The real cost also includes SDRAM wait
 states, the ARM940T's 4 KB caches and the LCD transfer, and none of those have been

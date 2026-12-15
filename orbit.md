@@ -87,17 +87,24 @@ Measured, not guessed:
 | Static RAM | 229 KB (framebuffer, two backdrops, a cover cache) |
 | **Total** | **291 KB of the 512 KB Rockbox gives a plugin on this target** |
 
-Per-frame cost, as instructions on the ARMv4T instruction set counted under qemu,
-is in `orbit/README.md`. The first pass found the album carousel at 3.8 million
-instructions per moving frame and Now Playing at 2.3 million while idle. Both were
-mostly waste: shadows painted under covers, and two software divides per text
-pixel in the marquee fade. The table there has the numbers after fixing them.
+Per-frame cost was counted as instructions on the ARMv4T instruction set under
+qemu. The full table is in `orbit/README.md`. The first pass found the album
+carousel at 3.8 million instructions per moving frame and Now Playing at 2.3
+million while idle. Both were mostly waste: shadows painted under covers, and two
+software divides per text pixel in the marquee fade. After fixing them:
 
-The rough translation: at 192 MHz, even at 2 cycles per instruction, a
-1-million-instruction frame is about 10 ms. A 30 fps UI then costs about a third of
-the CPU at most, with the rest left for decoding audio. That's an estimate. SDRAM
-wait states, the 4 KB caches and the LCD transfer haven't been measured on a real
-iPod.
+| | instructions per frame |
+|---|---:|
+| Home, Songs, push transitions | 0.4 – 0.8 M |
+| Now Playing, steady | 0.9 M |
+| Album carousel moving, backdrop crossfade | 1.9 – 2.0 M |
+| The one frame that rebuilds the backdrop on a track change | 2.7 M |
+
+The rough translation: at 192 MHz, even at a pessimistic 2 cycles per
+instruction, steady screens take 4–9 ms. That's under a third of the CPU at 30
+fps, with the rest left for decoding audio. The heaviest motion takes about 20 ms,
+so 30 fps still holds while it lasts. That's an estimate. SDRAM wait states, the
+4 KB caches and the LCD transfer haven't been measured on a real iPod.
 
 ---
 
