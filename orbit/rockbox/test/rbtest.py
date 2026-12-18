@@ -120,7 +120,7 @@ class Sim:
         env = dict(os.environ, DISPLAY=DISPLAY, SDL_AUDIODRIVER="dummy")
         self.log = open(os.path.join(self.out, "rockboxui.log"), "a")
         self.proc = subprocess.Popen(["./rockboxui"], cwd=self.dir, env=env, stdout=self.log, stderr=self.log)
-        for _ in range(60):
+        for _ in range(180):               # 45 s: slow when the machine is busy
             r = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(self.proc.pid)],
                                capture_output=True, text=True, env=env)
             if r.stdout.strip():
@@ -255,19 +255,22 @@ class Sim:
         self.key(BACK)
         time.sleep(0.4)
 
-    def select_row(self, label, limit=60):
-        """move the selection to the row called label"""
-        for _ in range(limit):
-            w = self.where()
-            if w and w[2] == label:
-                return w
-            self.key(self.down_key, gap=0.45)
-        # maybe it was above
-        for _ in range(limit):
-            w = self.where()
-            if w and w[2] == label:
-                return w
-            self.key(self.up_key, gap=0.45)
+    def select_row(self, label, limit=60, up_first=False):
+        """move the selection to the row called label (looking down the list
+        first, or up with up_first)"""
+        for key in ((self.up_key, self.down_key) if up_first else (self.down_key, self.up_key)):
+            stuck = 0
+            for _ in range(limit):
+                w = self.where()
+                if w and w[2] == label:
+                    return w
+                self.key(key, gap=0.45)
+                stuck = stuck + 1 if self.where() == w else 0
+                if stuck == 2:              # the end of the list (twice: a key can go missing)
+                    break
+        w = self.where()
+        if w and w[2] == label:
+            return w
         raise Fail("couldn't find row %r (at %r)" % (label, self.where()))
 
     def back_home(self):
@@ -334,7 +337,11 @@ def run(simdir, dbtool, lib, out, big=None):
                   == (exp["tracks"], len(exp["albums"]), exp["artists"], "0"),
                   lib_ln.group(0) if lib_ln else "no library line")
         sim.lcd("01-home")
+        n = sim.mark()
         sim.calibrate()
+        clicks = sum(1 for l in sim.read()[n:] if l == "click")
+        rep.check("the wheel clicks as the selection moves (on the iPod's own clicker; "
+                  "the simulator has none, so this checks the call)", clicks >= 1, "%d clicks" % clicks)
 
         # ---------------------------------------------------- every kind of cover
         n = sim.open("Albums")
@@ -423,18 +430,28 @@ def run(simdir, dbtool, lib, out, big=None):
         m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 10)
         rep.check("shuffle on: the song keeps playing, first in the new order",
                   sim.wait(r"^shuffle on=1$", n, 3) and m and m.groups() == ("0", "8", playing), m and m.group(0))
+        sim.back_home()
+        sim.select_row("Now Playing", up_first=True)
+        sim.key(SELECT, gap=0.8)           # Now Playing, where ⏭ is the next song
+        # (the test songs are short: compare with whatever is playing now)
+        b = sim.last(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$")
         n = sim.act(NEXT, r"^next$")
         m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 10)
         rep.check("shuffled: next plays another song of the album",
-                  m and m.group(1) == "1" and m.group(3) in night and m.group(3) != playing, m and m.group(0))
-        playing = m.group(3) if m else playing
+                  m and b and int(m.group(1)) == int(b.group(1)) + 1 and m.group(3) in night
+                  and m.group(3) != b.group(3), "%s -> %s" % (b and b.group(0), m and m.group(0)))
         sim.lcd("05-shuffled")
+        sim.key(MENU, gap=0.6)              # close Now Playing
+        sim.back_home()
+        sim.open("Settings")
+        sim.select_row("Shuffle")
+        playing = sim.last(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$").group(3)
         n = sim.mark()
-        sim.key(SELECT, gap=1.5)
+        sim.key(NEXT, gap=1.5)              # outside Now Playing ⏭ opens, like the centre button
         m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 10)
-        rep.check("shuffle off: same song, back at its place in the album",
-                  sim.wait(r"^shuffle on=0$", n, 3) and m and m.group(3) == playing
-                  and int(m.group(1)) == night.index(playing), m and m.group(0))
+        rep.check("shuffle off, with ⏭ (it selects outside Now Playing): same song, back at its place",
+                  sim.wait(r"^shuffle on=0$", n, 3) and not sim.wait(r"^next$", n, 0) and m
+                  and m.group(3) == playing and int(m.group(1)) == night.index(playing), m and m.group(0))
 
         # ---------------------------------------------------- repeat
         sim.select_row("Repeat")

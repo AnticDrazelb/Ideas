@@ -16,9 +16,11 @@ then checks two things:
 | `make_biglib.py` | 2,400 one-second songs, for the memory limit |
 | `rbtest.py` | the test: one simulator, one database tool, one library |
 
-## What it checks (45 per version; 43 on 3.15)
+## What it checks (46 per version; 44 on 3.15)
 
 - the library: song, album and artist counts from the database;
+- the wheel click is made as the selection moves (the simulator has no
+  clicker, so this checks the call, not the sound);
 - every cover format: drawn, and matching the source picture (mean error
   under 24/255 per channel; typically 3-4), or the placeholder where Rockbox
   can't decode the picture;
@@ -26,8 +28,9 @@ then checks two things:
   back, later restarts; previous on the first song restarts; next on the last
   song does nothing; at the end playback stops and Now Playing closes;
 - pause and resume, volume from the wheel;
-- shuffle on mid-song: the same song carries on, first of the new order; off:
-  the same song, back at its place in the album;
+- shuffle on mid-song: the same song carries on, first of the new order; off
+  (switched with ⏭, which opens things outside Now Playing, without skipping
+  the song): the same song, back at its place in the album;
 - repeat all, one, off;
 - the queue running on by itself;
 - leaving ORBIT with the music playing, and finding the same place on return;

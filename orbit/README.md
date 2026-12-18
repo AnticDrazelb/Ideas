@@ -28,7 +28,8 @@ scroll events into wheel positions and button presses.
 | <kbd>↑</kbd> <kbd>↓</kbd>, scroll wheel, trackpad | turn the wheel |
 | <kbd>Esc</kbd> | menu / back |
 | <kbd>Space</kbd> | play / pause |
-| <kbd>←</kbd> <kbd>→</kbd> | previous / next |
+| <kbd>←</kbd> | previous |
+| <kbd>→</kbd> | next in Now Playing; elsewhere it opens, like the centre button |
 | <kbd>H</kbd> | hold switch |
 
 In Now Playing, the wheel sets the volume. Press select and it scrubs instead.
@@ -176,15 +177,16 @@ measured on hardware.
     behaviour on each, and an installer that reads which one the iPod runs
 - Automated tests in Rockbox's own nano 2G simulator, which is real Rockbox
   firmware compiled for a PC (`rockbox/test/`), on 3.15, 4.0, the development
-  build and the 17 December 2026 daily build, 45 checks each (43 on 3.15):
+  build and the 17 December 2026 daily build, 46 checks each (44 on 3.15):
   - the library, every way a cover can be stored (checked pixel by pixel),
     playback, shuffle, repeat, volume, the end of an album, leaving and
     re-entering, booting straight into ORBIT, and opening with no database
     or one that isn't ready
   - a 2,400-song library under the iPod's real memory budget
 
-**Not yet:** a run on physical hardware. What only an iPod can show is how the wheel
-feels at its sampling rate, the real frame times (the numbers above are instruction
-counts), and how long the library takes to load from its flash.
+**On a real iPod:** ORBIT has started on a nano 2G (December 2026) and draws as it
+does in the simulator. Still to confirm there: how the wheel feels at its sampling
+rate, the real frame times (the numbers above are instruction counts), and how long
+the library takes to load from its flash.
 
 Inter is © The Inter Project Authors, SIL Open Font License 1.1.

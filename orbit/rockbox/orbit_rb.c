@@ -647,7 +647,27 @@ static void queue_load(void)
 }
 #endif
 
-void plat_click(void) { rb->beep_play(4000, 2, 1200); }
+/* The wheel's tick comes from the nano's own clicker (a piezo), as with
+ * Apple's firmware, not the headphones. Rockbox's keyclick_click() drives
+ * the piezo when its "hardware keyclick" setting is on (off by default), so
+ * that's switched on for just this call, with Rockbox's headphone click off.
+ * Nothing in between yields, so nothing else sees the change. */
+void plat_click(void)
+{
+#ifdef HAVE_HARDWARE_CLICK
+    struct user_settings *gs = rb->global_settings;
+    bool hw = gs->keyclick_hardware;
+    int vol = gs->keyclick;
+    gs->keyclick_hardware = true;
+    gs->keyclick = 0;
+    rb->keyclick_click(true, BUTTON_SCROLL_FWD);
+    gs->keyclick_hardware = hw;
+    gs->keyclick = vol;
+#else
+    rb->beep_play(4000, 2, 1200);
+#endif
+    TRACE("click");
+}
 
 /* the core's sim-only transport hooks, unused here */
 void plat_audio_start(int t) { (void)t; }

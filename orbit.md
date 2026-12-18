@@ -143,8 +143,10 @@ Rockbox only loads a plugin built for its exact plugin API, so ORBIT is built th
 times, for 3.15, 4.0 and the development build. Each is tested automatically in
 Rockbox's nano 2G simulator of that version, built from the same source as the
 device build, and the development build also on the 17 December 2026 daily
-(`orbit/rockbox/test/`, 45 checks each, 43 on 3.15). Not yet run on physical
-hardware.
+(`orbit/rockbox/test/`, 46 checks each, 44 on 3.15). It has since started on a
+real nano 2G and draws as it does in the simulator. Its first run there gave two
+changes: the wheel's click now comes from the iPod's built-in clicker, and ⏭
+opens things outside Now Playing for when the centre button has worn.
 
 ---
 

@@ -124,9 +124,14 @@ the installer's **Shortcuts → ORBIT** is the quickest way in.
 | **Centre button** | open, play |
 | **MENU** | back |
 | **Hold MENU for a second** | leave ORBIT for Rockbox's own menus. The music keeps playing |
-| **⏯ / ⏮ / ⏭** | play/pause, previous, next |
+| **⏯** | play/pause |
+| **⏮** | previous song |
+| **⏭** | in Now Playing, the next song. Everywhere else it opens what's selected, like the centre button, which helps once that button has worn |
 | **Wheel on Now Playing** | volume. Press the centre button to scrub through the song instead |
 | **Hold switch** | locks everything |
+
+The wheel clicks through the iPod's built-in clicker, as Apple's software does.
+Turn that off in ORBIT's **Settings → Wheel clicks**.
 
 ORBIT drives Rockbox's own player, so playback carries on outside ORBIT. Opening
 ORBIT again picks up whatever is playing.
@@ -146,7 +151,7 @@ ORBIT again picks up whatever is playing.
   daily build of 17 December 2026 (`406411b`),** each in Rockbox's own nano 2G
   simulator (real Rockbox firmware, built for the desktop). The daily build ran
   the development `orbit.rock` unchanged, as your iPod would. An automated run
-  of 45 checks passes on each (43 on 3.15, which can't start in a plugin):
+  of 46 checks passes on each (44 on 3.15, which can't start in a plugin):
   - the library read from Rockbox's database;
   - cover art stored every way there is, each compared pixel by pixel with the
     original picture;
@@ -163,7 +168,8 @@ ORBIT again picks up whatever is playing.
   The tests are in [`rockbox/test/`](rockbox/test/). The installer was tested
   against iPod folders made from each version's real plugins, on macOS-style and
   Windows paths.
-- **Not yet run on a physical iPod.** The things only hardware can show:
+- **On a real iPod,** ORBIT starts and draws as it does in the simulator. Still
+  to confirm there:
   - How the wheel feels at the iPod's sampling rate.
   - Real frame times.
   - How long the library takes to load on the iPod's flash.

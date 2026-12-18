@@ -773,6 +773,11 @@ void orbit_button(int btn, int down)
         else player_toggle();
         break;
     case BTN_NEXT:
+        /* Outside Now Playing, ⏭ opens what's selected, like the centre
+         * button (whose switch is the first thing to wear out on these
+         * iPods). In Now Playing it's the next song. */
+        if (!np) { finish_pop(); activate(top()); break; }
+        /* fall through */
     case BTN_PREV:
         if (player_track() < 0) break;
         if (btn == BTN_NEXT) player_next(); else player_prev();
