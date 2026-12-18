@@ -41,8 +41,13 @@ iPod, then copy `orbit.rock` from the matching folder (`rockbox-4.0`,
 That folder is hidden on a Mac: press **Cmd+Shift+.** in Finder to show it.
 
 If you unzipped a new Rockbox over an old one and still get "Incompatible plugin
-version", restart the iPod (hold **MENU + SELECT**). Until it restarts, it keeps
+version", restart the iPod (see *Restarting* below). Until it restarts, it keeps
 running the old Rockbox.
+
+**Restarting:** slide **Hold** off, hold **MENU** and **SELECT** (the centre
+button) until the screen goes black, then let go of **both at the same time**.
+The Rockbox boot loader starts Apple's software instead of Rockbox if Hold is
+on or MENU is still down as it starts.
 
 ---
 
@@ -89,7 +94,7 @@ hides it.
 - **Linux:** `unzip -o orbit-rockbox-ipodnano2g.zip -d /media/$USER/IPOD`
 
 Eject the iPod and unplug it. It boots into Rockbox. If it comes up in Apple's
-software instead, hold **MENU + SELECT** until it restarts.
+software instead, restart it as described under *Restarting* above.
 
 ## 3. Let Rockbox find your music (once)
 
