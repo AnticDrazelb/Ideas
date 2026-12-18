@@ -55,11 +55,15 @@ version=$( [ -f "$info" ] && sed -n 's/^Version: *//p' "$info" | tr -d '\r' )
 say "Rockbox:  ${version:-unknown version}"
 
 # every plugin Rockbox installed says the same; take the most common answer
-# (in case something stray was copied in by hand)
-h=$(for f in "$ipod"/.rockbox/rocks/*/*.rock; do
+# (in case something stray was copied in by hand). The loop is a function
+# because macOS's sh (bash 3.2) can't parse a case statement inside $( ).
+plugin_headers() {
+    for f in "$ipod"/.rockbox/rocks/*/*.rock; do
         case "$f" in */orbit.rock) continue ;; esac
         rock_header "$f"
-    done | sort | uniq -c | sort -rn | head -1 | sed 's/^ *[0-9]* //')
+    done
+}
+h=$(plugin_headers | sort | uniq -c | sort -rn | head -1 | sed 's/^ *[0-9]* //')
 [ -n "$h" ] || die "Couldn't read the version of the plugins on the iPod."
 target=${h% *}; api=${h#* }
 if [ "$target" != 62 ]; then
