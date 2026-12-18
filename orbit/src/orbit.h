@@ -19,5 +19,6 @@ void     orbit_frame(uint32_t now_ms);       /* update + render into fb */
 uint32_t orbit_now(void);
 void     orbit_art_ready(int album);         /* a cover finished loading: re-derive colours */
 void     orbit_hint(const char *msg);        /* a toast from the platform */
+const char *orbit_where(void);               /* "view|row|label|np", for tests */
 
 #endif

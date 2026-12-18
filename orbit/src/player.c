@@ -43,6 +43,13 @@ void player_play(const int *ids, int n, int first)
     start(shuffle ? 0 : first);
 }
 
+/* Shuffle on for a fresh queue: no point reshuffling the old one first */
+void player_play_shuffled(const int *ids, int n)
+{
+    shuffle = 1;
+    player_play(ids, n, -1);
+}
+
 int player_track(void)   { return qpos >= 0 && qn ? queue[order[qpos]] : -1; }
 int player_playing(void) { return playing && qpos >= 0; }
 int player_pos(void)     { return qpos; }
@@ -60,12 +67,13 @@ void player_toggle(void)
     plat_audio_pause(!playing);
 }
 
+/* As Rockbox does it: skipping past the last song does nothing unless the
+ * queue repeats; running off the end of it stops. */
 void player_next(void)
 {
     if (qpos < 0) return;
     if (qpos + 1 < qn) start(qpos + 1);
-    else if (repeat == PL_REPEAT_ALL) { reorder(-1); start(0); }
-    else { playing = 0; plat_audio_pause(1); plat_audio_seek(0); }
+    else if (repeat == PL_REPEAT_ALL) start(0);
 }
 
 void player_prev(void)
@@ -81,7 +89,8 @@ void player_tick(void)
 {
     if (!player_playing() || !plat_audio_ended()) return;
     if (repeat == PL_REPEAT_ONE) start(qpos);
-    else player_next();
+    else if (qpos + 1 < qn || repeat == PL_REPEAT_ALL) player_next();
+    else { playing = 0; qpos = -1; plat_audio_pause(1); }
 }
 
 void player_set_shuffle(int on)

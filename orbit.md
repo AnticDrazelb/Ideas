@@ -110,8 +110,10 @@ so 30 fps still holds while it lasts. That's an estimate. SDRAM wait states, the
 
 ## Getting it onto the iPod
 
-Done as a Rockbox plugin. The steps are in [`orbit/INSTALL.md`](orbit/INSTALL.md),
-and a ready-made build is in `orbit/dist/`.
+Done as a Rockbox plugin. The steps are in [`orbit/INSTALL.md`](orbit/INSTALL.md).
+`orbit/dist/` has an installer for an iPod that already runs Rockbox (it reads the
+version off the iPod and copies the matching build), and a complete Rockbox with
+ORBIT built in.
 
 1. **Rockbox on the nano 2G.** Rockbox Utility installs the bootloader. For this
    model it renames Apple's firmware image and boots Rockbox in front of it (dual
@@ -126,18 +128,23 @@ and a ready-made build is in `orbit/dist/`.
    | buttons, hold | `button_status()` edges, `button_hold()`; events drained through `default_event_handler()` for USB |
    | show a frame | `lcd_bitmap(fb, 0, 0, 176, 132)` + `lcd_update()`, skipped while the backlight is off |
    | transport | `audio_pause / resume / next / prev / ff_rewind`, `audio_current_track()` for elapsed, length and which song |
-   | queue | `playlist_create`, `playlist_insert_track`, `playlist_start`; ORBIT shuffles before handing over, so the order matches |
+   | queue | `playlist_create`, `playlist_insert_track`, `playlist_start`; shuffle and repeat through `find_setting` and the setting's own callback, as Rockbox's Settings screen does (3.15 has no callbacks, so there ORBIT orders the queue itself) |
    | library | `tagcache_search` / `retrieve` / `get_numeric`, read once, ids sorted alphabetically |
-   | album art | `search_albumart_files`, `read_jpeg_file` / `read_bmp_file`, `clip_jpeg_fd` for embedded JPEGs; 64×64, cached in `/.rockbox/orbit/` |
+   | album art | `search_albumart_files`, `read_jpeg_file` / `read_bmp_file`, `clip_jpeg_fd` for embedded JPEGs; where Rockbox can't read an embedded picture (unsynchronised or UTF-16 ID3, Ogg, PNG listed first), ORBIT extracts the JPEG itself; 64×64, cached in `/.rockbox/orbit/` |
    | clock, battery, volume | `get_time()`, `battery_level()`, `charging_state()`, `sound_set(SOUND_VOLUME)` within the volume limit |
    | speed when animating | `cpu_boost()` while the wheel or buttons are in use |
 
-3. **Make it the shell.** Rockbox can already open a plugin as its start screen, so
-   ORBIT can be the first thing you see without forking `apps/`. Hold MENU to reach
+3. **Make it the shell.** Rockbox 4.0 and later can open a plugin as the start
+   screen, so ORBIT can be the first thing you see without forking `apps/`. (3.15
+   can't; there, the installer adds ORBIT to the Shortcuts menu.) Hold MENU to reach
    Rockbox's own menus.
 
-Tested in Rockbox's nano 2G simulator, built from the same source as the device
-build. Not yet run on physical hardware.
+Rockbox only loads a plugin built for its exact plugin API, so ORBIT is built three
+times, for 3.15, 4.0 and the development build. Each is tested automatically in
+Rockbox's nano 2G simulator of that version, built from the same source as the
+device build, and the development build also on the 17 December 2026 daily
+(`orbit/rockbox/test/`, 45 checks each, 43 on 3.15). Not yet run on physical
+hardware.
 
 ---
 
@@ -150,11 +157,12 @@ build. Not yet run on physical hardware.
   draws nothing while the backlight is off.
 - **Wheel feel.** 4 steps per row and the acceleration curve were tuned with a mouse
   and a keyboard, not a thumb on capacitive plastic.
-- **Library scale.** Up to about 2,100 songs fit in the plugin's memory, twice what
-  a 4 GB nano holds. Reading them from the database takes a moment each time ORBIT
+- **Library scale.** About 1,900 songs fit in the plugin's memory, nearly twice
+  what a 4 GB nano holds. Reading them from the database takes a moment each time ORBIT
   opens. Caching the library on disk would remove that wait.
 - **Real covers.** Decoding is done between frames, one album at a time, and saved
-  so it happens once per album. Progressive JPEGs don't decode in Rockbox.
+  so it happens once per album. Progressive JPEGs decode only on Rockbox's
+  development build, and Rockbox has no PNG decoder for plugins.
 
 ---
 

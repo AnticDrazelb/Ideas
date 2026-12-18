@@ -1,0 +1,621 @@
+#!/usr/bin/env python3
+"""Drive ORBIT inside Rockbox's own simulator and check what it does.
+
+Runs the same script against any Rockbox version's nano2g simulator (3.15,
+4.0, current development): it puts the test library from make_testlib.py on
+the simulator's disk, indexes it with that version's own database tool,
+launches ORBIT, works the clickwheel and buttons through xdotool on a virtual
+X display, and checks ORBIT's trace log (written only by simulator builds of
+the plugin) and the covers it caches, against what should happen.
+
+    rbtest.py SIMDIR DBTOOL LIBDIR OUTDIR [--big BIGLIB]
+
+SIMDIR   a Rockbox build configured with --type=s for ipodnano2g, with ORBIT
+         installed into simdisk (make && make install)
+DBTOOL   database.ipodnano2g from a --type=d build of the same version
+LIBDIR   output of make_testlib.py
+BIGLIB   optional: a folder holding Music/ with thousands of songs, for the
+         memory limit test
+
+Needs Xvfb, xdotool and Pillow. Exits non-zero if any check fails.
+"""
+import json, os, re, shutil, struct, subprocess, sys, time
+
+from PIL import Image
+
+DISPLAY = ":99"
+CONFIG = """# written by ORBIT's tests
+start in screen: root
+root menu order: shortcuts, files, database, wps, settings, playlists, plugins, system_menu
+shuffle: off
+repeat: off
+volume: -20
+"""
+SHORTCUTS = """[shortcut]
+type: file
+data: /.rockbox/rocks/apps/orbit.rock
+name: ORBIT
+"""
+
+
+# The simulator's iPod buttons. Its keypad keys are the ones every Rockbox
+# version maps the same way (Return, Escape and Space differ between them).
+SELECT, MENU, PLAY, PREV, NEXT, FWD, BACK = "KP_5", "KP_Decimal", "KP_Add", "KP_4", "KP_6", "KP_2", "KP_8"
+
+
+class Fail(Exception):
+    pass
+
+
+class Sim:
+    def __init__(self, simdir, out):
+        self.dir = simdir
+        self.disk = os.path.join(simdir, "simdisk")
+        self.rbdir = os.path.join(self.disk, ".rockbox")
+        self.trace_path = os.path.join(self.rbdir, "orbit", "trace.log")
+        self.out = out
+        self.proc = None
+        self.pos = 0                      # how far the trace has been read
+        self.lines = []
+        self.down_key, self.up_key = FWD, BACK
+
+    # ------------------------------------------------------------ the disk
+    def prepare(self, music, dbtool):
+        shutil.rmtree(os.path.join(self.disk, "Music"), ignore_errors=True)
+        shutil.copytree(os.path.join(music, "Music"), os.path.join(self.disk, "Music"))
+        for f in os.listdir(self.rbdir):
+            if (f.startswith("database_") or f.startswith(".playlist_control") or f.startswith(".resume")
+                    or f.startswith("config.cfg") or f in ("shortcuts.txt", "database.log")):
+                os.remove(os.path.join(self.rbdir, f))
+        shutil.rmtree(os.path.join(self.rbdir, "orbit"), ignore_errors=True)
+        self.start_in(None)
+        for f in os.listdir(self.disk):
+            if f.endswith(".bmp"):
+                os.remove(os.path.join(self.disk, f))
+        open(os.path.join(self.rbdir, "config.cfg"), "w").write(CONFIG)
+        open(os.path.join(self.rbdir, "shortcuts.txt"), "w").write(SHORTCUTS)
+        r = subprocess.run([os.path.abspath(dbtool)], cwd=self.disk, capture_output=True, text=True)
+        if not os.path.exists(os.path.join(self.rbdir, "database_idx.tcd")):
+            raise Fail("database tool failed: " + r.stdout[-500:] + r.stderr[-500:])
+        self.pos = 0
+        self.lines = []
+
+    def start_in(self, plugin):
+        """Make Rockbox open `plugin` at power-on (4.0 and later), as Settings >
+        General Settings > Startup/Shutdown > Start Screen does: an entry in
+        rocks/plugin.dat keyed to the "Start Screen" string. Its checksum
+        includes the build's string count, from the simulator's lang_enum.h.
+        None puts the main menu back."""
+        dat = os.path.join(self.rbdir, "rocks", "plugin.dat")
+        cfg = os.path.join(self.rbdir, "config.cfg")
+        # Rockbox saves its settings to config.cfg.new and swaps that in at
+        # the next start, so a pending one would replace what's written here
+        for f in (dat, cfg + ".new"):
+            if os.path.exists(f):
+                os.remove(f)
+        if not plugin:
+            open(cfg, "w").write(CONFIG)
+            return
+        ids = {}
+        for ln in open(os.path.join(self.dir, "lang_enum.h")):
+            m = re.match(r"\s*(LANG_\w+),", ln)
+            if m:
+                if m.group(1) == "LANG_LAST_INDEX_IN_ARRAY":
+                    break
+                ids[m.group(1)] = len(ids)
+        # struct open_plugin_entry_t: hash, lang_id, checksum, name[33],
+        # path[261], param[261]; 568 bytes with padding
+        csum = (568 << 16) + 0 + 4 + 8 + 12 + 45 + 306 + len(ids)
+        entry = struct.pack("<IiI33s261s261s", fnv("Start Screen", 0x811C9DC5), ids["LANG_START_SCREEN"],
+                            csum, os.path.basename(plugin).encode(), plugin.encode(), b"")
+        open(dat, "wb").write(entry + b"\0")
+        open(cfg, "w").write(CONFIG.replace("start in screen: root", "start in screen: plugin"))
+
+    # ------------------------------------------------------------ the simulator
+    def start(self):
+        if subprocess.run(["pgrep", "-f", "Xvfb " + DISPLAY], capture_output=True).returncode:
+            subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "800x900x24"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(1.5)
+        env = dict(os.environ, DISPLAY=DISPLAY, SDL_AUDIODRIVER="dummy")
+        self.log = open(os.path.join(self.out, "rockboxui.log"), "a")
+        self.proc = subprocess.Popen(["./rockboxui"], cwd=self.dir, env=env, stdout=self.log, stderr=self.log)
+        for _ in range(60):
+            r = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(self.proc.pid)],
+                               capture_output=True, text=True, env=env)
+            if r.stdout.strip():
+                self.win = r.stdout.split()[0]
+                break
+            time.sleep(0.25)
+        else:
+            raise Fail("simulator window never appeared")
+        time.sleep(3)                      # boot
+
+    def stop(self):
+        if self.proc:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+            self.proc = None
+
+    def xdo(self, *args):
+        subprocess.run(["xdotool"] + list(args), env=dict(os.environ, DISPLAY=DISPLAY),
+                       capture_output=True)
+
+    # Rockbox reads the buttons once a tick (10 ms), so a key has to stay
+    # down for a few ticks to be seen. Keys go to the window under the
+    # pointer: there's no window manager to give it focus.
+    def press(self, name, secs):
+        self.xdo("mousemove", "--window", self.win, "20", "20")
+        self.xdo("keydown", name)
+        time.sleep(secs)
+        self.xdo("keyup", name)
+
+    def key(self, name, times=1, gap=0.4):
+        for _ in range(times):
+            self.press(name, 0.1)
+            time.sleep(gap)
+
+    def act(self, name, expect, timeout=1.5, tries=3):
+        """press a button ORBIT reacts to in its trace; if the reaction
+        never comes the press didn't reach the simulator (it drops the odd
+        one while busy), so press again. Returns the trace index before."""
+        for _ in range(tries):
+            n = self.mark()
+            self.key(name, gap=0.1)
+            if self.wait(expect, n, timeout):
+                return n
+        raise Fail("no reaction to %s (waiting for %r)" % (name, expect))
+
+    def hold(self, name, secs):
+        self.press(name, secs)
+        time.sleep(0.4)
+
+    def lcd(self, name):
+        """the simulator's own screendump (F5) of the LCD, enlarged 3x"""
+        before = set(f for f in os.listdir(self.disk) if f.endswith(".bmp"))
+        self.xdo("mousemove", "--window", self.win, "20", "20")
+        self.xdo("key", "F5")
+        time.sleep(0.8)
+        new = [f for f in os.listdir(self.disk) if f.endswith(".bmp") and f not in before]
+        if not new:
+            return None
+        src = os.path.join(self.disk, new[0])
+        dst = os.path.join(self.out, name + ".png")
+        Image.open(src).resize((176 * 3, 132 * 3), Image.NEAREST).save(dst)
+        os.remove(src)
+        return dst
+
+    # ------------------------------------------------------------ the trace
+    def read(self):
+        if os.path.exists(self.trace_path):
+            with open(self.trace_path, "rb") as f:
+                f.seek(self.pos)
+                data = f.read()
+            cut = data.rfind(b"\n") + 1
+            self.pos += cut
+            for ln in data[:cut].decode("utf-8", "replace").splitlines():
+                self.lines.append(ln.split(" ", 1)[1] if " " in ln else ln)
+        return self.lines
+
+    def mark(self):
+        self.read()
+        return len(self.lines)
+
+    def wait(self, pattern, since, timeout=10.0):
+        """the first trace line at or after index `since` matching pattern"""
+        rx = re.compile(pattern)
+        end = time.time() + timeout
+        while True:
+            for i in range(since, len(self.read())):
+                m = rx.search(self.lines[i])
+                if m:
+                    return m
+            if time.time() > end:
+                return None
+            time.sleep(0.2)
+
+    def last(self, pattern):
+        rx = re.compile(pattern)
+        for ln in reversed(self.read()):
+            m = rx.search(ln)
+            if m:
+                return m
+        return None
+
+    def where(self):
+        m = self.last(r"^ui (.*)\|(\d+)\|(.*)\|(\d)$")
+        return (m.group(1), int(m.group(2)), m.group(3), int(m.group(4))) if m else None
+
+    # ------------------------------------------------------------ getting about
+    def launch(self, ui=True):
+        """from Rockbox's main menu: Shortcuts > ORBIT"""
+        n = self.mark()
+        self.key(SELECT, gap=1.0)
+        self.key(SELECT)
+        if not self.wait(r"^start api=", n, 10):
+            raise Fail("ORBIT didn't start")
+        if not ui:
+            return
+        if not self.wait(r"^ui ", n, 30):
+            raise Fail("ORBIT never drew its UI")
+        time.sleep(0.5)
+
+    def calibrate(self):
+        """check the wheel: scrolling forward moves down a list"""
+        before = self.where()
+        n = self.mark()
+        self.key(FWD)
+        self.wait(r"^ui ", n, 2)
+        after = self.where()
+        if not (after and before and after[1] == before[1] + 1):
+            raise Fail("the wheel doesn't move the selection (%r -> %r)" % (before, after))
+        self.key(BACK)
+        time.sleep(0.4)
+
+    def select_row(self, label, limit=60):
+        """move the selection to the row called label"""
+        for _ in range(limit):
+            w = self.where()
+            if w and w[2] == label:
+                return w
+            self.key(self.down_key, gap=0.45)
+        # maybe it was above
+        for _ in range(limit):
+            w = self.where()
+            if w and w[2] == label:
+                return w
+            self.key(self.up_key, gap=0.45)
+        raise Fail("couldn't find row %r (at %r)" % (label, self.where()))
+
+    def back_home(self):
+        for _ in range(8):
+            w = self.where()
+            if w and w[0] == "Orbit" and not w[3]:
+                return
+            self.key(MENU, gap=0.6)
+        raise Fail("couldn't get back home (at %r)" % (self.where(),))
+
+    def open(self, label):
+        self.select_row(label)
+        n = self.mark()
+        self.key(SELECT, gap=0.8)
+        return n
+
+
+# ------------------------------------------------------------ checks
+
+class Report:
+    def __init__(self, name):
+        self.name, self.checks = name, []
+
+    def check(self, what, ok, detail=""):
+        self.checks.append({"check": what, "ok": bool(ok), "detail": str(detail)})
+        print("  %s  %s%s" % ("PASS" if ok else "FAIL", what, "  (" + str(detail) + ")" if detail else ""), flush=True)
+        return ok
+
+
+def fnv(s, h):
+    for c in s.encode("utf-8"):
+        h = ((h ^ c) * 16777619) & 0xFFFFFFFF
+    return h
+
+
+def cover_error(cache_file, expected_png):
+    """mean difference per channel between ORBIT's cached cover (RGB565,
+    64x64) and the source picture scaled the same way"""
+    raw = open(cache_file, "rb").read()
+    px = struct.unpack("<%dH" % (len(raw) // 2), raw)
+    exp = Image.open(expected_png).convert("RGB").load()
+    err = 0
+    for i, p in enumerate(px):
+        r, g, b = (p >> 11) << 3, ((p >> 5) & 63) << 2, (p & 31) << 3
+        er, eg, eb = exp[i % 64, i // 64]
+        err += abs(r - er) + abs(g - eg) + abs(b - eb)
+    return err / (len(px) * 3)
+
+
+def run(simdir, dbtool, lib, out, big=None):
+    os.makedirs(out, exist_ok=True)
+    exp = json.load(open(os.path.join(lib, "expected.json")))
+    sim = Sim(simdir, out)
+    rep = Report(os.path.basename(simdir.rstrip("/")))
+    try:
+        sim.prepare(lib, dbtool)
+        sim.start()
+        sim.launch()
+        api = sim.last(r"^start api=(\d+)")
+        rep.check("ORBIT starts", api, "plugin API %s" % (api.group(1) if api else "?"))
+        lib_ln = sim.wait(r"^lib tracks=(\d+) albums=(\d+) artists=(\d+) truncated=(\d)", 0, 30)
+        rep.check("library read from the database",
+                  lib_ln and (int(lib_ln.group(1)), int(lib_ln.group(2)), int(lib_ln.group(3)), lib_ln.group(4))
+                  == (exp["tracks"], len(exp["albums"]), exp["artists"], "0"),
+                  lib_ln.group(0) if lib_ln else "no library line")
+        sim.lcd("01-home")
+        sim.calibrate()
+
+        # ---------------------------------------------------- every kind of cover
+        n = sim.open("Albums")
+        names = sorted([a["album"] for a in exp["albums"]], key=str.lower)
+        for name in names:                 # walk the shelf slowly so every cover is asked for
+            sim.select_row(name)
+            time.sleep(0.9)
+        sim.wait(r"^art album=%d " % (len(names) - 1), n, 15)
+        time.sleep(2)
+        sim.lcd("02-albums")
+        arts = {}
+        for ln in sim.read()[n:]:
+            m = re.match(r"^art album=(\d+) src=(\S+) size=(\d+)x(\d+)", ln)
+            if m:
+                arts[int(m.group(1))] = (m.group(2), int(m.group(3)), int(m.group(4)))
+        api_no = int(api.group(1)) if api else 0
+        for i, name in enumerate(names):
+            a = next(x for x in exp["albums"] if x["album"] == name)
+            src, w, h = arts.get(i, ("never asked for", 0, 0))
+            # Rockbox decodes progressive JPEGs from the 2025 development
+            # builds on (API 287 here); 4.0 and older can't
+            want = a["cover"] or (a["how"] == "progressive.jpg" and api_no >= 287)
+            if want:
+                cache = os.path.join(sim.rbdir, "orbit", "%08x.565" % fnv(a["album"], fnv(a["artist"], 2166136261)))
+                err = cover_error(cache, os.path.join(lib, "expected-%02d.png" % a["index"])) if os.path.exists(cache) else 999
+                rep.check("cover: %s (%s)" % (name, a["how"]), w > 0 and err < 24,
+                          "%s %dx%d, differs from the source by %.1f/255" % (src, w, h, err))
+            else:
+                rep.check("cover: %s (%s) shows the placeholder" % (name, a["how"]), w == 0, src)
+        sim.back_home()
+
+        # ---------------------------------------------------- playing an album
+        night = next(a for a in exp["albums"] if a["album"] == "Night Ferry")["tracks"]
+        sim.open("Albums")
+        sim.open("Night Ferry")
+        n = sim.open("The Purser")
+        m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 10)
+        rep.check("play the 3rd song of 8", m and m.groups() == ("2", "8", "The Purser"), m and m.group(0))
+        time.sleep(1.0)
+        w = sim.where()
+        rep.check("Now Playing opens", w and w[3] == 1, w)
+        sim.lcd("03-now-playing")
+
+        n = sim.act(NEXT, r"^next$")
+        m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 10)
+        rep.check("next", m and m.groups() == ("3", "8", night[3]), m and m.group(0))
+
+        n = sim.act(PREV, r"^prev elapsed=")
+        m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 10)
+        rep.check("previous, early in a song, goes back", m and m.groups() == ("2", "8", "The Purser"), m and m.group(0))
+
+        time.sleep(6)                      # (playback can take a moment to get going)
+        n = sim.act(PREV, r"^prev elapsed=")
+        time.sleep(1.5)
+        lines = sim.read()[n:]
+        el = sim.wait(r"^prev elapsed=(\d+)", n, 1)
+        rep.check("previous, later in a song, restarts it",
+                  el and int(el.group(1)) > 3000 and "prev restart" in lines
+                  and not any(l.startswith("now ") for l in lines), lines)
+
+        n = sim.act(PLAY, r"^toggle playing=0")
+        ok1 = sim.wait(r"^toggle playing=0", n, 3)
+        sim.act(PLAY, r"^toggle playing=1")
+        ok2 = sim.wait(r"^toggle playing=1", n, 3)
+        rep.check("pause and resume", ok1 and ok2)
+
+        n = sim.mark()
+        vol0 = sim.last(r"volume pct=(\d+)")
+        sim.key(sim.down_key, times=3, gap=0.25)
+        m = sim.wait(r"^volume pct=(\d+) db=(-?\d+)", n, 3)
+        time.sleep(0.5)
+        v = sim.last(r"^volume pct=(\d+) db=(-?\d+)")
+        rep.check("the wheel sets the volume in Now Playing", m, v and v.group(0))
+        sim.lcd("04-volume")
+        sim.key(sim.up_key, times=3, gap=0.25)
+
+        # ---------------------------------------------------- shuffle mid-song
+        sim.key(MENU, gap=0.6)              # close Now Playing
+        sim.back_home()
+        sim.open("Settings")
+        sim.select_row("Shuffle")
+        now = sim.last(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$")
+        playing = now.group(3)
+        n = sim.mark()
+        sim.key(SELECT, gap=1.5)
+        m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 10)
+        rep.check("shuffle on: the song keeps playing, first in the new order",
+                  sim.wait(r"^shuffle on=1$", n, 3) and m and m.groups() == ("0", "8", playing), m and m.group(0))
+        n = sim.act(NEXT, r"^next$")
+        m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 10)
+        rep.check("shuffled: next plays another song of the album",
+                  m and m.group(1) == "1" and m.group(3) in night and m.group(3) != playing, m and m.group(0))
+        playing = m.group(3) if m else playing
+        sim.lcd("05-shuffled")
+        n = sim.mark()
+        sim.key(SELECT, gap=1.5)
+        m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 10)
+        rep.check("shuffle off: same song, back at its place in the album",
+                  sim.wait(r"^shuffle on=0$", n, 3) and m and m.group(3) == playing
+                  and int(m.group(1)) == night.index(playing), m and m.group(0))
+
+        # ---------------------------------------------------- repeat
+        sim.select_row("Repeat")
+        n = sim.mark()
+        sim.key(SELECT, times=3, gap=0.8)
+        modes = [l for l in sim.read()[n:] if l.startswith("repeat mode=")]
+        rep.check("repeat: all, one, off", modes == ["repeat mode=1", "repeat mode=2", "repeat mode=0"], modes)
+
+        # ---------------------------------------------------- the queue running on
+        # (from a known place: shuffling may have left us on the last song)
+        sim.back_home()
+        sim.open("Albums")
+        sim.open("Night Ferry")
+        n = sim.open(night[1])
+        sim.wait(r"^now track=\d+ pos=1 ", n, 10)
+        n = sim.mark()
+        m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 20)
+        rep.check("the next song follows on its own",
+                  m and m.groups() == ("2", "8", night[2]), m and m.group(0))
+        sim.key(MENU, gap=0.6)
+
+        # ---------------------------------------------------- leaving and coming back
+        n = sim.mark()
+        sim.hold(MENU, 1.6)
+        rep.check("hold MENU leaves ORBIT", sim.wait(r"^exit$", n, 3))
+        time.sleep(1.5)
+        before = sim.last(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$")
+        sim.launch()
+        n0 = sim.last(r"^start api=") and len(sim.lines) - 1
+        m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n0 - 5 if n0 > 5 else 0, 10)
+        m = sim.last(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$")
+        q = sim.last(r"^queue restored=(\d) n=(\d+)")
+        rep.check("the music played on, and ORBIT knows where it is when it comes back",
+                  m and m.group(3) in night and int(m.group(1)) == night.index(m.group(3)) and m.group(2) == "8",
+                  "%s%s" % (m and m.group(0), " / " + q.group(0) if q else ""))
+        sim.lcd("06-back-home")
+
+        # ---------------------------------------------------- the end of a queue
+        sim.back_home()
+        sim.open("Albums")
+        sim.open("Copper Sun")
+        n = sim.open("Verdigris")
+        m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 10)
+        rep.check("play the last song of an album", m and m.groups() == ("2", "3", "Verdigris"), m and m.group(0))
+        time.sleep(1)
+        n = sim.act(NEXT, r"^next$")
+        time.sleep(1.5)
+        lines = sim.read()[n:]
+        rep.check("next on the last song does nothing (as in Rockbox)",
+                  not any(l.startswith("now ") or l == "stopped" for l in lines), lines)
+        n = sim.mark()
+        stop = sim.wait(r"^stopped$", n, 20)
+        time.sleep(1.5)
+        w = sim.where()
+        rep.check("at the end the music stops and Now Playing closes", stop and w and w[3] == 0, w)
+        sim.lcd("07-stopped")
+
+        sim.back_home()
+        sim.open("Albums")
+        sim.open("Copper Sun")
+        n = sim.open("Patina")
+        sim.wait(r"^now track=", n, 10)
+        time.sleep(0.8)
+        n = sim.act(PREV, r"^prev elapsed=")
+        time.sleep(1.2)
+        lines = sim.read()[n:]
+        rep.check("previous on the first song restarts it", "prev restart" in lines
+                  and not any(l.startswith("now ") for l in lines), lines)
+
+        # ---------------------------------------------------- shuffle all
+        sim.key(MENU, gap=0.6)
+        sim.back_home()
+        n = sim.open("Shuffle All")
+        m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 20)
+        p = sim.wait(r"^play n=(\d+) .* shuffle=1", n, 5)
+        rep.check("shuffle all", p and p.group(1) == str(exp["tracks"]) and m and m.group(1) == "0"
+                  and m.group(2) == str(exp["tracks"]), m and m.group(0))
+        sim.lcd("08-shuffle-all")
+        sim.hold(MENU, 1.6)
+        sim.stop()
+
+        # ---------------------------------------------------- ORBIT as the start screen
+        if api_no >= 273:                  # 3.15 can't start in a plugin
+            sim.start_in("/.rockbox/rocks/apps/orbit.rock")
+            n = sim.mark()
+            sim.start()
+            m = sim.wait(r"^db ready=(\d) waited=(\d+)", n, 30)
+            lib_ln = sim.wait(r"^lib tracks=(\d+)", n, 30)
+            ui = sim.wait(r"^ui ", n, 30)
+            rep.check("ORBIT as the start screen: it opens at power-on, with the library",
+                      m and m.group(1) == "1" and lib_ln and int(lib_ln.group(1)) == exp["tracks"] and ui,
+                      m and m.group(0))
+            sim.lcd("09-start-screen")
+            n = sim.mark()
+            sim.hold(MENU, 1.6)
+            rep.check("and hold MENU still leaves it", sim.wait(r"^exit$", n, 3))
+            sim.stop()
+            sim.start_in(None)
+
+        # ---------------------------------------------------- a database that never gets ready
+        # (its header spoiled: Rockbox keeps it but never opens it, as while
+        # it's still writing one)
+        with open(os.path.join(sim.rbdir, "database_idx.tcd"), "r+b") as f:
+            f.write(b"\0\0\0\0")
+        sim.start()
+        n = sim.mark()
+        sim.launch(ui=False)
+        time.sleep(2)
+        sim.lcd("10-database-wait")
+        sim.key(MENU)
+        left = sim.wait(r"^exit$", n, 3)
+        rep.check("while ORBIT waits for the database, MENU leaves",
+                  left and sim.wait(r"^db wait left$", n, 0) and not sim.wait(r"^lib ", n, 0))
+        time.sleep(1.5)
+        n = sim.mark()
+        sim.launch(ui=False)
+        m = sim.wait(r"^db ready=(\d) waited=(\d+)", n, 30)
+        time.sleep(0.5)
+        sim.lcd("11-database-not-ready")
+        lib_ln = sim.wait(r"^lib tracks=(\d+)", n, 10)
+        ui = sim.wait(r"^ui ", n, 10)
+        rep.check("if it never gets ready, ORBIT opens after 20 s, empty, and says why",
+                  m and m.group(1) == "0" and 1950 <= int(m.group(2)) <= 2600 and lib_ln
+                  and lib_ln.group(1) == "0" and ui, m and m.group(0))
+        n = sim.mark()
+        sim.hold(MENU, 1.6)
+        sim.wait(r"^exit$", n, 3)
+        sim.stop()
+
+        # ---------------------------------------------------- no database yet
+        for f in os.listdir(sim.rbdir):
+            if f.startswith("database_") or f.startswith(".playlist_control") or f.startswith(".resume"):
+                os.remove(os.path.join(sim.rbdir, f))
+        sim.start()
+        n = sim.mark()
+        sim.launch()
+        m = sim.wait(r"^db ready=(\d) waited=(\d+)", n, 30)
+        lib_ln = sim.wait(r"^lib tracks=(\d+)", n, 10)
+        rep.check("with no database, ORBIT says so at once instead of waiting",
+                  m and m.group(1) == "0" and int(m.group(2)) < 100 and lib_ln and lib_ln.group(1) == "0",
+                  m and m.group(0))
+        sim.lcd("12-no-database")
+        n = sim.mark()
+        sim.hold(MENU, 1.6)
+        rep.check("and it can still be left", sim.wait(r"^exit$", n, 3))
+        sim.stop()
+
+        # ---------------------------------------------------- a library too big to hold
+        if big:
+            sim.prepare(big, dbtool)
+            sim.start()
+            sim.launch()
+            m = sim.wait(r"^lib tracks=(\d+) albums=(\d+) artists=(\d+) truncated=(\d)", 0, 60)
+            mx = sim.last(r"^start api=\d+ maxtrk=(\d+)")
+            rep.check("a huge library loads as much as fits, and says so",
+                      m and m.group(4) == "1" and int(m.group(1)) > 1500, "%s, room for %s"
+                      % (m and m.group(0), mx and mx.group(1)))
+            sim.calibrate()
+            n = sim.open("Shuffle All")
+            m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 60)
+            rep.check("shuffle all of it", m and m.group(1) == "0" and int(m.group(2)) > 1500, m and m.group(0))
+            sim.lcd("13-big-library")
+            sim.hold(MENU, 1.6)
+    except Fail as e:
+        rep.check("test run", False, e)
+    finally:
+        sim.stop()
+        shutil.copy(sim.trace_path, os.path.join(out, "trace.log")) if os.path.exists(sim.trace_path) else None
+    json.dump(rep.checks, open(os.path.join(out, "report.json"), "w"), indent=1)
+    failed = [c for c in rep.checks if not c["ok"]]
+    print("%s: %d checks, %d failed" % (rep.name, len(rep.checks), len(failed)))
+    return not failed
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    big = None
+    if "--big" in args:
+        i = args.index("--big")
+        big = args[i + 1]
+        del args[i:i + 2]
+    if len(args) != 4:
+        sys.exit(__doc__)
+    sys.exit(0 if run(*args, big=big) else 1)

@@ -1,0 +1,40 @@
+ORBIT for an iPod nano (2nd generation) that already runs Rockbox
+==================================================================
+
+Rockbox only runs plugins built for its exact version (any other gives
+"Incompatible plugin version"). This folder has ORBIT built for Rockbox 3.15,
+4.0 and the development build (which also runs on daily builds, as long as
+they keep plugin version 287), and an installer that reads the version off
+your iPod and copies the matching one.
+
+1. Plug in the iPod while Rockbox is running, so it shows up as a drive.
+
+2. Run the installer:
+
+   Mac       double-click install-orbit-mac.command
+             (if macOS says it's from an unidentified developer: right-click
+             it, choose Open, then Open again)
+             or in Terminal:  sh install-orbit.sh
+   Windows   double-click install-orbit-windows.bat
+   Linux     sh install-orbit.sh
+
+   It finds the iPod, shows the Rockbox version it found, copies orbit.rock
+   into .rockbox/rocks/apps/, checks the copy, and offers to add ORBIT to
+   Rockbox's Shortcuts menu. It changes nothing else.
+
+   To point it at the iPod yourself:  sh install-orbit.sh /Volumes/IPOD
+   (Windows: install-orbit-windows.bat E:\)
+
+3. Eject the iPod, unplug it, and open ORBIT from Shortcuts > ORBIT, or from
+   Plugins > Applications > orbit. Hold MENU for a second to leave it; the
+   music keeps playing.
+
+If the installer says no build fits, your Rockbox is a version other than
+those three. Either install Rockbox 4.0 with Rockbox Utility, or unzip
+orbit-rockbox-ipodnano2g.zip (a full Rockbox with ORBIT built in) onto the
+iPod. See INSTALL.md for both.
+
+By hand: the plugin API version is the 16-bit number at bytes 6-7 of any
+.rock file in .rockbox/rocks. 237 = Rockbox 3.15 (rockbox-3.15/orbit.rock),
+273 = 4.0 (rockbox-4.0/), 287 = the development build and daily builds
+(rockbox-dev/).

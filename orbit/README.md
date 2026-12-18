@@ -6,7 +6,9 @@ freestanding C, at the screen's real 176×132.*
 The idea and the case for it are in `../orbit.md`. This folder is the thing itself.
 
 **To put it on your iPod, see [`INSTALL.md`](INSTALL.md).** ORBIT runs as a Rockbox
-plugin. `dist/` holds a ready-made Rockbox build for the nano 2G with ORBIT included.
+plugin. `dist/` holds an installer for an iPod that already runs Rockbox (it finds
+the version and copies the matching build), and a complete Rockbox for the nano 2G
+with ORBIT included.
 
 **`index.html` is the simulator.** One file of about 120 KB with no network, no
 dependencies and no build step at runtime. Open it in a browser. The core is the
@@ -57,10 +59,17 @@ src/
 rockbox/
   orbit_rb.c  the iPod platform, as a Rockbox plugin: wheel and buttons in, LCD out,
               the library from Rockbox's database, playback through Rockbox's
-              playlist, cover art (folder or embedded JPEG/BMP) with a disk cache
+              playlist and settings, cover art (folder images, or embedded in
+              MP3/FLAC/MP4/Ogg/Opus, read by ORBIT itself where Rockbox can't)
+              with a disk cache. Builds against Rockbox 3.15, 4.0 and current.
   orbit.make, SOURCES   the plugin's build rules inside Rockbox's tree
   add-to-rockbox.sh     copies ORBIT into a Rockbox checkout and registers it
+  test/       automated tests that drive ORBIT in Rockbox's own simulator
 dist/
+  orbit-installer/               orbit.rock for Rockbox 3.15, 4.0 and dev, and
+                                 installers (Mac, Windows, Linux) that pick the
+                                 one matching the iPod
+  orbit-installer.zip            the same, zipped
   orbit-rockbox-ipodnano2g.zip   Rockbox for the nano 2G with orbit.rock (see INSTALL.md)
 tools/
   mkassets.py rasterises the fonts and icons (Pillow + the Inter OTFs)
@@ -97,11 +106,12 @@ node tools/shots.js build/shots  # needs Playwright
 ## Numbers
 
 **On the iPod** (the real plugin, built with Rockbox's toolchain at `-O2`): `orbit.rock` takes
-72 KB of code and 153 KB of static RAM, 225 KB of the 512 KB plugin buffer in all.
-The device build uses 64 px covers, no second backdrop (Now Playing fades in from
-black instead of crossfading), and 8 half-size covers in RAM. The rest of the buffer
-holds the library (up to about 2,100 songs), ten 64 px covers and the JPEG decoder's
-workspace.
+80 KB of code and 156 KB of static RAM, 236 KB of the 512 KB plugin buffer in all
+(237 KB for Rockbox 3.15). The device build uses 64 px covers, no second backdrop
+(Now Playing fades in from black instead of crossfading), and 8 half-size covers in
+RAM. The rest of the buffer holds the library (about 1,950 songs; 1,800 on 3.15,
+which also keeps ORBIT's own copy of the queue), ten 64 px covers and the JPEG
+decoder's workspace.
 
 The core on its own, measured from the ARM940T compile check (`armv4t`, `-Os`; KB = 1024
 bytes) with the simulator's settings:
@@ -162,10 +172,15 @@ measured on hardware.
   - cover art from folder images or embedded in the files, cached on disk
   - the iPod's absolute wheel position
   - USB, backlight and power handling
-- Testing in Rockbox's own nano 2G simulator, which is real Rockbox firmware
-  compiled for a PC:
-  - tagged MP3s, playback, all screens, leaving and re-entering, and booting
-    straight into ORBIT
+  - builds for Rockbox 3.15, 4.0 and the development build, with the same
+    behaviour on each, and an installer that reads which one the iPod runs
+- Automated tests in Rockbox's own nano 2G simulator, which is real Rockbox
+  firmware compiled for a PC (`rockbox/test/`), on 3.15, 4.0, the development
+  build and the 17 December 2026 daily build, 45 checks each (43 on 3.15):
+  - the library, every way a cover can be stored (checked pixel by pixel),
+    playback, shuffle, repeat, volume, the end of an album, leaving and
+    re-entering, booting straight into ORBIT, and opening with no database
+    or one that isn't ready
   - a 2,400-song library under the iPod's real memory budget
 
 **Not yet:** a run on physical hardware. What only an iPod can show is how the wheel

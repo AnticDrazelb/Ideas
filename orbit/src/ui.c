@@ -305,8 +305,7 @@ static void activate(view_t *v)
         else if (i == 3) {
             if (!n_titles) return;
             char m[40]; char *d = cat(m, "Shuffling "); d = num(d, n_titles); cat(d, " songs");
-            player_set_shuffle(1);
-            play_all(-1);
+            player_play_shuffled(all_by_title, n_titles);
             toast(I_SHUFFLE, m);
             open_np();
         }
@@ -631,7 +630,11 @@ static void draw_np(void)
     char buf[48];
 
     status_items(RGB(235, 235, 240));
-    char *d = num(buf, player_pos() + 1); d = cat(d, " of "); num(d, player_count());
+    /* "3 of 12", or just "12 songs" when the player can't say where it is */
+    int pos = player_pos(), cnt = player_count();
+    char *d = buf;
+    if (pos >= 0) { d = num(d, pos + 1); d = cat(d, " of "); num(d, cnt); }
+    else { d = num(d, cnt); cat(d, cnt == 1 ? " song" : " songs"); }
     text_center(&f_small, LCD_W / 2, 11, buf, 80, RGB(225, 225, 232), 200);
 
     shadow(9, 22, 64, 64, 9, 190);
@@ -785,6 +788,27 @@ void orbit_set_battery(int pct, int charging) { S.batt = pct; S.charging = charg
 uint32_t orbit_now(void) { return S.now; }
 void orbit_hint(const char *msg) { toast(I_INFO, msg); }
 
+/* Where the UI is, in words: "view|row|label|np", e.g. "Albums|9|Night Ferry|0".
+ * For automated tests; nothing on the iPod calls it. */
+const char *orbit_where(void)
+{
+    static char buf[96];
+    view_t *v = top();
+    const char *label = "";
+    int sel = v->sel;
+    if (v->n > 0) switch (v->kind) {
+    case V_HOME:     label = sel < v->had_card ? "Now Playing" : home_items[sel - v->had_card].label; break;
+    case V_ALBUMS:   label = lib_album(v->ids[sel]); break;
+    case V_TRACKS:   label = lib_track(v->ids[sel]); break;
+    case V_SETTINGS: { static const char *l[] = { "Shuffle", "Repeat", "Accent", "Wheel clicks", "Reduce motion" };
+                       label = l[sel]; break; }
+    default:         label = row_name(v, sel); if (!label) label = ""; break;
+    }
+    char *d = cat(buf, v->title ? v->title : ""); d = cat(d, "|"); d = num(d, sel);
+    d = cat(d, "|"); d = cat(d, label); d = cat(d, S.np_open ? "|1" : "|0");
+    return buf;
+}
+
 void orbit_art_ready(int al)
 {
     if (al >= 0 && al < ORBIT_MAX_ALBUMS) accent_cache[al] = 0;
@@ -856,6 +880,7 @@ void orbit_frame(uint32_t now)
     /* home grows a now-playing card the moment something plays */
     view_t *home = &vs[0];
     int hc = player_track() >= 0;
+    if (!hc && S.np_open) close_np();                 /* the music stopped */
     if (hc != home->had_card) {
         home->had_card = hc; home->n = HOME_N + hc;
         home->sel = CLAMP(home->sel + (hc ? 1 : -1), 0, home->n - 1);

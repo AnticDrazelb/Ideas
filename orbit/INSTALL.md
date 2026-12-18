@@ -8,6 +8,46 @@ Rockbox installs **alongside** Apple's firmware. Nothing is erased, your music s
 where it is, and you can boot back into Apple's software whenever you like or
 remove Rockbox completely.
 
+## Already running Rockbox? Use the installer
+
+Rockbox only runs plugins built for its exact version. Any other build gives
+**"Incompatible plugin version"**. [`dist/orbit-installer.zip`](dist/orbit-installer.zip)
+has ORBIT built for **Rockbox 4.0**, **3.15** and **the current development
+build**, and an installer that reads the version off your iPod's own plugins and
+copies the one that matches. You don't need to know which version you have.
+
+1. Plug in the iPod while Rockbox is running, so it shows up as a drive.
+2. Unzip `orbit-installer.zip` on your computer and run the installer:
+   - **Mac:** double-click `install-orbit-mac.command`. If macOS says it's from an
+     unidentified developer, right-click it, choose **Open**, then **Open** again.
+     Or in Terminal: `sh install-orbit.sh`
+   - **Windows:** double-click `install-orbit-windows.bat`
+   - **Linux:** `sh install-orbit.sh`
+
+   It shows the Rockbox version it found, copies `orbit.rock` into
+   `.rockbox/rocks/apps/`, checks the copy, and offers to add ORBIT to Rockbox's
+   **Shortcuts** menu. It changes nothing else.
+3. Eject the iPod, unplug it, and open **Shortcuts → ORBIT** (or **Plugins →
+   Applications → orbit**).
+
+If it says no build fits, your Rockbox is some other version. Either install
+Rockbox 4.0 with Rockbox Utility (the latest release) and run it again, or follow
+the full install below, which puts this repository's Rockbox on the iPod with
+ORBIT built in.
+
+**By hand,** if you'd rather: look up **System → Rockbox Info → Version** on the
+iPod, then copy `orbit.rock` from the matching folder (`rockbox-4.0`,
+`rockbox-3.15`, or `rockbox-dev` for a daily build) into `.rockbox/rocks/apps/`.
+That folder is hidden on a Mac: press **Cmd+Shift+.** in Finder to show it.
+
+If you unzipped a new Rockbox over an old one and still get "Incompatible plugin
+version", restart the iPod (hold **MENU + SELECT**). Until it restarts, it keeps
+running the old Rockbox.
+
+---
+
+## New to Rockbox? The full install
+
 **What you need**
 - The iPod nano 2nd gen and its USB cable.
 - A Mac, Windows PC or Linux computer.
@@ -16,16 +56,6 @@ remove Rockbox completely.
   next to it.
 - [Rockbox Utility](https://www.rockbox.org/wiki/RockboxUtility), the official
   installer. It's used only to add the Rockbox bootloader.
-
-> **Already running Rockbox?** Skip steps 0 and 1. In step 2, unzip over your
-> existing install and answer *Yes to all* when asked to overwrite. This is
-> Rockbox's normal way to update, and your settings, database and music are kept.
-> Copying `orbit.rock` on its own won't work unless your Rockbox is this exact build:
-> Rockbox refuses a plugin built for a different plugin API version ("Incompatible
-> plugin version"). If ORBIT then says there's no database, run *Initialize Now*
-> once (step 3).
-
----
 
 ## 0. Check the iPod's format
 
@@ -73,9 +103,11 @@ picked up the same way, by running *Update Now*, or automatically if you turn on
 
 **Plugins → Applications → orbit.**
 
-To make ORBIT the first thing you see whenever it powers on:
+To make ORBIT the first thing you see whenever it powers on (Rockbox 4.0 and
+this repository's build):
 **Settings → General Settings → Startup/Shutdown → Start Screen → Open Plugin**,
-then pick **apps → orbit.rock**.
+then pick **apps → orbit.rock**. Rockbox 3.15 can't start in a plugin; there,
+the installer's **Shortcuts → ORBIT** is the quickest way in.
 
 ---
 
@@ -105,23 +137,62 @@ ORBIT again picks up whatever is playing.
 
 ## What's known and what isn't
 
-- **Tested in Rockbox's own nano 2G simulator,** built from the same source, with
-  tagged MP3s:
-  - Database reading, folder and embedded cover art, playback, skip, pause, volume,
-    shuffle, repeat and auto-advance.
-  - Leaving and re-entering, and booting straight into ORBIT.
-  - A 2,400-song library, under the iPod's real memory budget.
+- **Tested on Rockbox 3.15, 4.0, the development build (`ea6015e`) and the
+  daily build of 17 December 2026 (`406411b`),** each in Rockbox's own nano 2G
+  simulator (real Rockbox firmware, built for the desktop). The daily build ran
+  the development `orbit.rock` unchanged, as your iPod would. An automated run
+  of 45 checks passes on each (43 on 3.15, which can't start in a plugin):
+  - the library read from Rockbox's database;
+  - cover art stored every way there is, each compared pixel by pixel with the
+    original picture;
+  - playback: "3 of 8", next, previous (back, or restart after 3 seconds), pause,
+    volume, shuffle on and off mid-song, repeat, songs following on, the end of
+    an album, Shuffle All;
+  - leaving ORBIT with music playing and coming back to the same place;
+  - ORBIT as the start screen, opening at power-on while Rockbox is still
+    loading its database;
+  - opening ORBIT before Rockbox has a music database, or while its database
+    isn't ready;
+  - a 2,400-song library, under the iPod's real memory budget.
+
+  The tests are in [`rockbox/test/`](rockbox/test/). The installer was tested
+  against iPod folders made from each version's real plugins, on macOS-style and
+  Windows paths.
 - **Not yet run on a physical iPod.** The things only hardware can show:
   - How the wheel feels at the iPod's sampling rate.
   - Real frame times.
   - How long the library takes to load on the iPod's flash.
-- **Library size:** up to about 2,100 songs (a full 4 GB nano holds around 1,000).
-  Beyond that ORBIT shows the first 2,100 and says so.
-- **Cover art:** `cover.jpg` / `folder.jpg` in the album's folder, or a JPEG embedded
-  in the files. Progressive JPEGs don't decode in Rockbox. Albums with one show a
-  placeholder. Covers are cached in `/.rockbox/orbit/` after the first look.
+- **Library size:** about 1,900 songs (1,800 on Rockbox 3.15). A full 4 GB nano
+  holds around 1,000. Past that ORBIT shows the first part and says so.
+- **Cover art:** `cover.jpg`, `folder.jpg` or a `.bmp` in the album's folder, or a
+  picture embedded in the songs: MP3 (ID3 v2.2 to v2.4, including the
+  "unsynchronised" kind older Rockbox can't read), FLAC, AAC/M4A, Ogg Vorbis and
+  Opus. ORBIT reads embedded pictures itself when Rockbox can't, so all three
+  versions show the same covers.
+  - **iTunes-only artwork isn't shown.** Art that iTunes added to its own
+    database, rather than into the song files, lives where Rockbox doesn't look.
+    If a cover is missing, embed it in the files, or put a `cover.jpg` in the
+    album's folder.
+  - PNG covers aren't drawn (Rockbox has no PNG decoder for plugins); if a song
+    has a JPEG too, ORBIT uses that. Progressive JPEGs draw on the development
+    build only.
+  - Covers are cached in `/.rockbox/orbit/` after the first look. If you change
+    one, delete that folder and ORBIT reads them afresh.
+- **Shuffle and repeat are Rockbox's own settings,** so they're the same inside
+  and outside ORBIT. On 4.0 and later ORBIT applies them exactly as Rockbox's
+  Settings screen does. On 3.15, ORBIT keeps track of its own queue to show where
+  you are in it; for music started outside ORBIT it shows the number of songs
+  instead.
 - **Opening ORBIT** reads the whole library from the database. With a large
-  library that takes a few seconds, and a counter shows progress.
+  library that takes a few seconds, and a counter shows progress. Straight after
+  power-on, when ORBIT is the start screen, it waits for Rockbox to finish
+  loading the database (MENU leaves). If there's no database yet, ORBIT says so
+  and how to make one; if Rockbox is still writing one after 20 seconds, ORBIT
+  opens empty and says to try again in a minute.
+- **Newer daily builds** of Rockbox keep working as long as they keep the same
+  plugin version. If one changes it, Rockbox says "Incompatible plugin version"
+  and the installer says no build fits; install Rockbox 4.0, or build ORBIT
+  yourself as below.
 
 If it misbehaves, hold MENU to get back to Rockbox. Everything else on the iPod
 still works without ORBIT.
@@ -129,7 +200,9 @@ still works without ORBIT.
 ## Building it yourself
 
 The zip is [Rockbox](https://github.com/Rockbox/rockbox) at commit `ea6015e`, plus
-ORBIT registered as a plugin by `rockbox/add-to-rockbox.sh`. Rockbox is GPL v2. Its
+ORBIT registered as a plugin by `rockbox/add-to-rockbox.sh`. The 3.15 and 4.0 plugins
+come from the `v3.15-final` and `v4.0-final` tags the same way. `orbit_rb.c` builds
+against all three. Rockbox is GPL v2. Its
 source is at that link, and ORBIT's is this folder.
 
 ```
@@ -141,3 +214,4 @@ make -j4 && make zip                              # → rockbox.zip
 ```
 
 To try it without an iPod, configure with `--type=s` for Rockbox's simulator.
+[`rockbox/test/`](rockbox/test/) has the automated tests that run there.

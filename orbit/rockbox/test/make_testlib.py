@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""Build the test music library for ORBIT's Rockbox tests.
+
+Fictional albums, one per way a cover can be stored, so every Rockbox
+version is tested against the same files:
+
+    folder images   cover.jpg, folder.jpg, cover.bmp, a progressive JPEG
+    ID3v2           2.3 plain, 2.3 unsynchronised, 2.4 unsynchronised frame
+                    (with a data length indicator), 2.2 PIC, a UTF-16
+                    description, a PNG picture before the JPEG one
+    other formats   FLAC PICTURE block, MP4 covr, Ogg Vorbis and Opus
+                    METADATA_BLOCK_PICTURE, legacy Ogg COVERART
+
+ID3 tags are written by hand here, byte by byte, so the exact layout is
+known. Needs ffmpeg, Pillow and mutagen.
+
+    make_testlib.py OUTDIR      writes OUTDIR/Music and OUTDIR/expected.json
+"""
+import base64, io, json, os, random, struct, subprocess, sys
+
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from mutagen.flac import FLAC, Picture
+from mutagen.mp4 import MP4, MP4Cover
+from mutagen.oggopus import OggOpus
+from mutagen.oggvorbis import OggVorbis
+
+FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+
+# artist, album, year, how the cover is stored, cover colours, tracks
+ALBUMS = [
+    ("Low Tide Choir", "Night Ferry", 2019, "cover.jpg", ((18, 40, 92), (240, 140, 60)),
+     ["Harbour Lights", "Slow Crossing", "The Purser", "Deck at 3am", "Foghorn Hymn",
+      "Lantern", "Other Shore", "Night Ferry"]),
+    ("The Quiet Engines", "Saltwater Radio", 2022, "folder.jpg", ((40, 30, 60), (90, 200, 250)),
+     ["AM Drift", "Shipping Forecast", "Buoy"]),
+    ("Hollis & Pike", "Field Notes", 2020, "cover.bmp", ((60, 90, 40), (240, 230, 190)),
+     ["Hedgerow", "Barn Owl", "Skylark"]),
+    ("Ines Arcadia", "Copper Sun", 2015, None, None,
+     ["Patina", "Wire", "Verdigris"]),
+    ("Mara Vey", "Glasshouse", 2021, "id3v23", ((220, 70, 110), (250, 220, 150)),
+     ["Mirrors", "Condensation", "Pane"]),
+    ("Mara Vey", "Hothouse", 2023, "id3v23-unsync", ((250, 120, 20), (30, 10, 60)),
+     ["Tinder", "Heat Haze", "Bloom"]),
+    ("Orrin Vale", "Static Garden", 2018, "id3v24-unsync", ((20, 160, 90), (240, 240, 70)),
+     ["Fern", "Signal", "Moss"]),
+    ("Orrin Vale", "Tin Lanterns", 2012, "id3v22", ((150, 150, 160), (30, 40, 50)),
+     ["Solder", "Wick", "Lantern Walk"]),
+    ("Sable Fen", "Marrow", 2016, "id3v23-utf16", ((110, 20, 20), (250, 200, 200)),
+     ["Bone China", "Root", "Pith"]),
+    ("Sable Fen", "Kiln", 2019, "id3v23-png-first", ((200, 90, 40), (60, 20, 10)),
+     ["Clay", "Glaze", "Firing"]),
+    ("Wren Halloway", "Thaw", 2020, "flac", ((180, 220, 250), (20, 60, 120)),
+     ["Meltwater", "Icicle", "Spring Tide"]),
+    ("Wren Halloway", "Ember Season", 2021, "m4a", ((90, 10, 30), (250, 160, 40)),
+     ["Kindling", "Ash", "Hearth"]),
+    ("Cassia Moor", "Tidewater", 2017, "ogg", ((10, 70, 90), (160, 250, 230)),
+     ["Estuary", "Brine", "Slack Water"]),
+    ("Cassia Moor", "Lowland", 2022, "opus", ((70, 110, 30), (230, 210, 120)),
+     ["Polder", "Dyke", "Reed Bed"]),
+    ("Cassia Moor", "Old Radio", 2010, "ogg-coverart", ((120, 80, 50), (240, 220, 180)),
+     ["Valve", "Crackle", "Long Wave"]),
+    ("Juno Pell", "Afterglow", 2014, "progressive.jpg", ((250, 90, 150), (40, 20, 90)),
+     ["Dusk", "Neon", "Last Light"]),
+]
+
+# covers Rockbox can't draw: ORBIT should show its placeholder
+NO_COVER = {"Copper Sun", "Afterglow"}
+
+
+def cover(title, artist, c0, c1, seed, size=300):
+    rnd = random.Random(seed)
+    im = Image.new("RGB", (size, size))
+    px = im.load()
+    for y in range(size):
+        for x in range(size):
+            t = (x * 0.4 + y * 0.6) / size
+            px[x, y] = tuple(int(c0[i] + (c1[i] - c0[i]) * t) for i in range(3))
+    d = ImageDraw.Draw(im, "RGBA")
+    for _ in range(5):
+        r = rnd.randint(size // 10, size * 11 // 30)
+        cx, cy = rnd.randint(0, size), rnd.randint(0, size)
+        d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=tuple(rnd.randint(0, 255) for _ in range(3)) + (110,))
+    im = im.filter(ImageFilter.GaussianBlur(size // 50))
+    d = ImageDraw.Draw(im)
+    d.text((size // 15, size - size // 4), title, font=ImageFont.truetype(FONT, size // 10), fill=(255, 255, 255))
+    d.text((size // 14, size - size // 8), artist.upper(), font=ImageFont.truetype(FONT, size // 19), fill=(255, 255, 255))
+    if size > 300:
+        # fine grain so the JPEG is big, like a real 1000px scan
+        noise = Image.effect_noise((size, size), 40).convert("RGB")
+        im = Image.blend(im, noise, 0.12)
+    return im
+
+
+def jpeg(im, progressive=False):
+    b = io.BytesIO()
+    im.save(b, "JPEG", quality=88, progressive=progressive)
+    return b.getvalue()
+
+
+def png(im):
+    b = io.BytesIO()
+    im.save(b, "PNG")
+    return b.getvalue()
+
+
+# ---------------------------------------------------------------- ID3, by hand
+
+def syncsafe(n):
+    return bytes([(n >> 21) & 0x7f, (n >> 14) & 0x7f, (n >> 7) & 0x7f, n & 0x7f])
+
+
+def unsync(data):
+    """ID3 unsynchronisation: a 0x00 after every 0xFF that's followed by
+    0x00 or 0xE0 and up (or that ends the data)."""
+    out = bytearray()
+    for i, b in enumerate(data):
+        out.append(b)
+        if b == 0xFF and (i + 1 == len(data) or data[i + 1] == 0 or data[i + 1] >= 0xE0):
+            out.append(0)
+    return bytes(out)
+
+
+def text_frame(ver, fid, s):
+    body = b"\x00" + s.encode("latin-1")
+    if ver == 2:
+        return fid.encode() + struct.pack(">I", len(body))[1:] + body
+    size = syncsafe(len(body)) if ver == 4 else struct.pack(">I", len(body))
+    return fid.encode() + size + b"\x00\x00" + body
+
+
+def apic_body(img, mime=b"image/jpeg", desc=b"", enc=0):
+    term = b"\x00\x00" if enc in (1, 2) else b"\x00"
+    return bytes([enc]) + mime + b"\x00" + b"\x03" + desc + term + img
+
+
+def id3_tag(kind, meta, img, png_img=None):
+    ver = {"id3v22": 2, "id3v24-unsync": 4}.get(kind, 3)
+    ids = {2: ["TT2", "TP1", "TP2", "TAL", "TRK", "TYE"],
+           3: ["TIT2", "TPE1", "TPE2", "TALB", "TRCK", "TYER"],
+           4: ["TIT2", "TPE1", "TPE2", "TALB", "TRCK", "TDRC"]}[ver]
+    frames = b"".join(text_frame(ver, f, v) for f, v in zip(ids, meta))
+    flags = 0
+    if kind == "id3v22":
+        body = b"\x00JPG\x03Cover\x00" + img
+        frames += b"PIC" + struct.pack(">I", len(body))[1:] + body
+    elif kind == "id3v24-unsync":
+        body = apic_body(img, desc=b"Front")
+        data = syncsafe(len(body)) + unsync(body)          # data length indicator first
+        frames += b"APIC" + syncsafe(len(data)) + b"\x00\x03" + data
+    else:
+        pics = []
+        if kind == "id3v23-png-first":
+            pics.append(apic_body(png_img, mime=b"image/png"))
+        if kind == "id3v23-utf16":
+            pics.append(apic_body(img, desc="\ufeffCover (front)".encode("utf-16-le"), enc=1))
+        else:
+            pics.append(apic_body(img))
+        for p in pics:
+            frames += b"APIC" + struct.pack(">I", len(p)) + b"\x00\x00" + p
+    frames += b"\x00" * 256                                 # padding
+    if kind == "id3v23-unsync":
+        frames = unsync(frames)
+        flags |= 0x80
+    return b"ID3" + bytes([ver, 0, flags]) + syncsafe(len(frames)) + frames
+
+
+# ---------------------------------------------------------------- audio
+
+def tone(out, codec_args, seconds, freq):
+    src = "sine=f=%.1f:d=%d,volume=0.25" % (freq, seconds)
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", src, "-ac", "1"]
+                   + codec_args + [out], check=True)
+
+
+def picture_block(img, w, h):
+    p = Picture()
+    p.type = 3
+    p.mime = "image/jpeg"
+    p.desc = "Front"
+    p.width, p.height, p.depth = w, h, 24
+    p.data = img
+    return p
+
+
+def main():
+    root = sys.argv[1]
+    expected = {"albums": [], "tracks": 0}
+    for ai, (artist, album, year, how, cols, titles) in enumerate(ALBUMS):
+        d = os.path.join(root, "Music", artist, album)
+        os.makedirs(d, exist_ok=True)
+        big = how in ("id3v24-unsync", "ogg")                 # 1000 px covers, ~100+ KB
+        im = cover(album, artist, *cols, ai, 1000 if big else 300) if cols else None
+        img = jpeg(im) if im else None
+        if how in ("cover.jpg", "folder.jpg"):
+            open(os.path.join(d, how), "wb").write(img)
+        elif how == "cover.bmp":
+            im.save(os.path.join(d, "cover.bmp"), "BMP")
+        elif how == "progressive.jpg":
+            open(os.path.join(d, "cover.jpg"), "wb").write(jpeg(im, progressive=True))
+        if im:
+            im.resize((64, 64), Image.LANCZOS).save(os.path.join(root, "expected-%02d.png" % ai))
+        for ti, title in enumerate(titles):
+            secs = 9 + (ti * 3 + ai) % 5                      # short: auto-advance is tested
+            freq = 196 * 2 ** (((ai * 5 + ti * 2) % 12) / 12)
+            meta = [title, artist, artist, album, "%d/%d" % (ti + 1, len(titles)), str(year)]
+            base = os.path.join(d, "%02d %s" % (ti + 1, title))
+            if how == "flac":
+                out = base + ".flac"
+                tone(out, ["-c:a", "flac"], secs, freq)
+                f = FLAC(out)
+                f.update({"title": title, "artist": artist, "albumartist": artist, "album": album,
+                          "tracknumber": str(ti + 1), "date": str(year)})
+                f.add_picture(picture_block(img, *im.size))
+                f.save()
+            elif how == "m4a":
+                out = base + ".m4a"
+                tone(out, ["-c:a", "aac", "-b:a", "64k"], secs, freq)
+                f = MP4(out)
+                f.update({"\xa9nam": [title], "\xa9ART": [artist], "aART": [artist], "\xa9alb": [album],
+                          "trkn": [(ti + 1, len(titles))], "\xa9day": [str(year)],
+                          "covr": [MP4Cover(img, imageformat=MP4Cover.FORMAT_JPEG)]})
+                f.save()
+            elif how in ("ogg", "ogg-coverart", "opus"):
+                opus = how == "opus"
+                out = base + (".opus" if opus else ".ogg")
+                tone(out, ["-c:a", "libopus", "-b:a", "48k"] if opus else ["-c:a", "libvorbis", "-q:a", "0"],
+                     secs, freq)
+                f = (OggOpus if opus else OggVorbis)(out)
+                f.update({"title": title, "artist": artist, "albumartist": artist, "album": album,
+                          "tracknumber": str(ti + 1), "date": str(year)})
+                if how == "ogg-coverart":
+                    f["coverart"] = [base64.b64encode(img).decode()]
+                    f["coverartmime"] = ["image/jpeg"]
+                else:
+                    f["metadata_block_picture"] = [base64.b64encode(picture_block(img, *im.size).write()).decode()]
+                f.save()
+            else:
+                out = base + ".mp3"
+                raw = base + ".raw.mp3"
+                tone(raw, ["-c:a", "libmp3lame", "-b:a", "64k", "-id3v2_version", "0", "-write_id3v1", "0",
+                           "-write_xing", "0"], secs, freq)
+                audio = open(raw, "rb").read()
+                os.remove(raw)
+                if how and how.startswith("id3"):
+                    tag = id3_tag(how, meta, img, png(im.resize((200, 200))))
+                else:
+                    tag = plain_tag(meta)
+                open(out, "wb").write(tag + audio)
+            expected["tracks"] += 1
+        expected["albums"].append({"artist": artist, "album": album, "how": how or "none",
+                                   "tracks": titles, "cover": album not in NO_COVER, "index": ai})
+    expected["artists"] = len({a["artist"] for a in expected["albums"]})
+    json.dump(expected, open(os.path.join(root, "expected.json"), "w"), indent=1)
+    print("%d albums, %d tracks, %d artists" % (len(ALBUMS), expected["tracks"], expected["artists"]))
+
+
+def plain_tag(meta):
+    """ID3v2.3 with just the text frames"""
+    frames = b"".join(text_frame(3, f, v) for f, v in zip(["TIT2", "TPE1", "TPE2", "TALB", "TRCK", "TYER"], meta))
+    frames += b"\x00" * 256
+    return b"ID3\x03\x00\x00" + syncsafe(len(frames)) + frames
+
+
+if __name__ == "__main__":
+    main()
