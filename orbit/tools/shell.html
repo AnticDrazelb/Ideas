@@ -117,22 +117,24 @@
 </div>
 
 <aside>
-  <h1>ORBIT <small>0.1 · simulator</small></h1>
+  <h1>ORBIT <small>0.2 · simulator</small></h1>
   <p>A from-scratch interface for the <b>iPod nano (2nd gen)</b>, running here at its real
      resolution: 176×132 pixels, RGB565, 147 dpi. Every pixel on that screen is drawn by the same
      freestanding C that would run on the device, compiled to WebAssembly.</p>
   <table>
     <tr><td>Drag around the wheel</td><td>scroll (it's a real circular gesture)</td></tr>
     <tr><td><kbd>↑</kbd> <kbd>↓</kbd> or scroll</td><td>turn the wheel</td></tr>
-    <tr><td><kbd>Enter</kbd> / centre</td><td>select</td></tr>
+    <tr><td><kbd>Enter</kbd> / centre</td><td>select; in Now Playing, scrub</td></tr>
     <tr><td><kbd>Esc</kbd> / MENU</td><td>back</td></tr>
     <tr><td><kbd>Space</kbd></td><td>play / pause</td></tr>
-    <tr><td><kbd>←</kbd></td><td>previous</td></tr>
-    <tr><td><kbd>→</kbd></td><td>next in Now Playing; elsewhere, open</td></tr>
+    <tr><td><kbd>→</kbd></td><td>open; in Now Playing, next song</td></tr>
+    <tr><td><kbd>←</kbd></td><td>back; in Now Playing, previous song</td></tr>
+    <tr><td>hold <kbd>←</kbd> <kbd>→</kbd></td><td>rewind / fast-forward (Now Playing)</td></tr>
     <tr><td><kbd>H</kbd></td><td>hold switch</td></tr>
   </table>
   <p>Try: spin fast through <i>Songs</i>, open an album, then press select in Now Playing to scrub.
-     The whole UI re-tints itself to the cover that's playing.</p>
+     In Now Playing the wheel turns the volume a notch at a time, so a brush of the thumb changes
+     nothing. The whole UI re-tints itself to the cover that's playing.</p>
   <div class="swatches" id="swatches"></div>
   <p class="note">The music library and covers are fictional and generated, and playback is a clock:
      there's no audio. The OS isn't on hardware yet; this is the interface, built to the hardware's

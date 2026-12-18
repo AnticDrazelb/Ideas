@@ -8,13 +8,20 @@ version is tested against the same files:
     ID3v2           2.3 plain, 2.3 unsynchronised, 2.4 unsynchronised frame
                     (with a data length indicator), 2.2 PIC, a UTF-16
                     description, a PNG picture before the JPEG one
-    other formats   FLAC PICTURE block, MP4 covr, Ogg Vorbis and Opus
+    other formats   FLAC PICTURE block, MP4 covr (JFIF, Exif, a PNG then
+                    a JPEG with no header block), Ogg Vorbis and Opus
                     METADATA_BLOCK_PICTURE, legacy Ogg COVERART
+    synced by iTunes  songs in iPod_Control/Music with the iPod's own copies
+                    of their covers in iPod_Control/Artwork (square, wide,
+                    for a song holding only a PNG, none at all, and an album
+                    iTunes knows by another name than its tags)
 
 ID3 tags are written by hand here, byte by byte, so the exact layout is
-known. Needs ffmpeg, Pillow and mutagen.
+known. The iTunes database and artwork are written with libgpod (mkitdb.c).
+Needs ffmpeg, Pillow, mutagen and libgpod's development files.
 
-    make_testlib.py OUTDIR      writes OUTDIR/Music and OUTDIR/expected.json
+    make_testlib.py OUTDIR      writes OUTDIR/Music, OUTDIR/iPod_Control and
+                                OUTDIR/expected.json
 """
 import base64, io, json, os, random, struct, subprocess, sys
 
@@ -61,10 +68,30 @@ ALBUMS = [
      ["Valve", "Crackle", "Long Wave"]),
     ("Juno Pell", "Afterglow", 2014, "progressive.jpg", ((250, 90, 150), (40, 20, 90)),
      ["Dusk", "Neon", "Last Light"]),
+    # MP4 covers Rockbox itself passes over: a JPEG that opens with Exif, as
+    # phone pictures do, and a PNG ahead of a JPEG with no header block
+    ("Pell & Rowan", "Bright Static", 2016, "m4a-exif", ((240, 200, 40), (40, 40, 40)),
+     ["Flash", "Grain"]),
+    ("Pell & Rowan", "Long Exposure", 2018, "m4a-png-jpeg", ((20, 20, 60), (200, 120, 250)),
+     ["Shutter", "Star Trails"]),
+    # songs synced by iTunes: in iPod_Control/Music under made-up names, with
+    # the iPod's own copies of their covers in iPod_Control/Artwork
+    ("Tamsin Oake", "Harbourmaster", 2011, "itunes", ((30, 90, 140), (250, 250, 240)),
+     ["Mooring", "Tide Table", "Pilot Boat"]),
+    ("Tamsin Oake", "Weatherglass", 2013, "itunes-png", ((120, 40, 120), (250, 170, 90)),
+     ["Barometer", "Front"]),
+    ("Ferris Lowe", "Wide Country", 2009, "itunes-wide", ((200, 160, 90), (60, 110, 40)),
+     ["Prairie", "Fence Line"]),
+    ("Ferris Lowe", "Unmarked", 2008, "itunes-none", None,
+     ["Blank Road", "No Sign"]),
+    # iTunes knows this one by another name than its tags give (edited in
+    # iTunes after the files were tagged): found by the songs' paths
+    ("Tamsin Oake", "Low Light", 2015, "itunes-renamed", ((60, 60, 70), (250, 230, 120)),
+     ["Lamp", "Shade", "Wick Low"]),
 ]
 
 # covers Rockbox can't draw: ORBIT should show its placeholder
-NO_COVER = {"Copper Sun", "Afterglow"}
+NO_COVER = {"Copper Sun", "Afterglow", "Unmarked"}
 
 
 def cover(title, artist, c0, c1, seed, size=300):
@@ -182,15 +209,48 @@ def picture_block(img, w, h):
     return p
 
 
+def exif_jpeg(im):
+    """a JPEG that opens with an Exif block and no JFIF one, as phones write"""
+    ex = Image.Exif()
+    ex[0x010f] = "Phone"
+    b = io.BytesIO()
+    im.save(b, "JPEG", quality=88, exif=ex.tobytes())
+    return strip_app0(b.getvalue())
+
+
+def strip_app0(data):
+    """drop the JFIF header block, if any: FF D8 then straight on"""
+    if data[2:4] != b"\xff\xe0":
+        return data
+    n = struct.unpack(">H", data[4:6])[0]
+    return data[:2] + data[4 + n:]
+
+
+def itunes_name(ai, ti):
+    """iTunes names its copies with four random capitals"""
+    rnd = random.Random(ai * 100 + ti)
+    return "".join(rnd.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ") for _ in range(4)) + ".m4a"
+
+
 def main():
     root = sys.argv[1]
     expected = {"albums": [], "tracks": 0}
+    itdb = []                                                  # songs iTunes "synced"
     for ai, (artist, album, year, how, cols, titles) in enumerate(ALBUMS):
+        synced = bool(how) and how.startswith("itunes")
         d = os.path.join(root, "Music", artist, album)
-        os.makedirs(d, exist_ok=True)
+        if not synced:
+            os.makedirs(d, exist_ok=True)
         big = how in ("id3v24-unsync", "ogg")                 # 1000 px covers, ~100+ KB
         im = cover(album, artist, *cols, ai, 1000 if big else 300) if cols else None
+        if how == "itunes-wide":
+            im = im.resize((300, 200), Image.LANCZOS)
         img = jpeg(im) if im else None
+        art_src = "-"
+        if synced and im:
+            os.makedirs(os.path.join(root, "itunes-covers"), exist_ok=True)
+            art_src = os.path.join(root, "itunes-covers", "%02d.png" % ai)
+            im.save(art_src)
         if how in ("cover.jpg", "folder.jpg"):
             open(os.path.join(d, how), "wb").write(img)
         elif how == "cover.bmp":
@@ -198,7 +258,12 @@ def main():
         elif how == "progressive.jpg":
             open(os.path.join(d, "cover.jpg"), "wb").write(jpeg(im, progressive=True))
         if im:
-            im.resize((64, 64), Image.LANCZOS).save(os.path.join(root, "expected-%02d.png" % ai))
+            # ORBIT fits a cover into 64x64, keeping its shape, on black
+            w, h = im.size
+            dw, dh = (64, max(1, 64 * h // w)) if w >= h else (max(1, 64 * w // h), 64)
+            exp_im = Image.new("RGB", (64, 64))
+            exp_im.paste(im.resize((dw, dh), Image.LANCZOS), ((64 - dw) // 2, (64 - dh) // 2))
+            exp_im.save(os.path.join(root, "expected-%02d.png" % ai))
         for ti, title in enumerate(titles):
             secs = 9 + (ti * 3 + ai) % 5                      # short: auto-advance is tested
             freq = 196 * 2 ** (((ai * 5 + ti * 2) % 12) / 12)
@@ -212,14 +277,31 @@ def main():
                           "tracknumber": str(ti + 1), "date": str(year)})
                 f.add_picture(picture_block(img, *im.size))
                 f.save()
-            elif how == "m4a":
-                out = base + ".m4a"
+            elif how in ("m4a", "m4a-exif", "m4a-png-jpeg") or synced:
+                if synced:
+                    rel = "iPod_Control/Music/F%02d/%s" % (ai, itunes_name(ai, ti))
+                    out = os.path.join(root, rel)
+                    os.makedirs(os.path.dirname(out), exist_ok=True)
+                else:
+                    out = base + ".m4a"
                 tone(out, ["-c:a", "aac", "-b:a", "64k"], secs, freq)
                 f = MP4(out)
                 f.update({"\xa9nam": [title], "\xa9ART": [artist], "aART": [artist], "\xa9alb": [album],
-                          "trkn": [(ti + 1, len(titles))], "\xa9day": [str(year)],
-                          "covr": [MP4Cover(img, imageformat=MP4Cover.FORMAT_JPEG)]})
+                          "trkn": [(ti + 1, len(titles))], "\xa9day": [str(year)]})
+                if how == "m4a":
+                    f["covr"] = [MP4Cover(img, imageformat=MP4Cover.FORMAT_JPEG)]
+                elif how == "m4a-exif":
+                    f["covr"] = [MP4Cover(exif_jpeg(im), imageformat=MP4Cover.FORMAT_JPEG)]
+                elif how == "m4a-png-jpeg":
+                    f["covr"] = [MP4Cover(png(im.resize((200, 200))), imageformat=MP4Cover.FORMAT_PNG),
+                                 MP4Cover(strip_app0(img), imageformat=MP4Cover.FORMAT_JPEG)]
+                elif how == "itunes-png":                     # only iTunes' copy can be drawn
+                    f["covr"] = [MP4Cover(png(im), imageformat=MP4Cover.FORMAT_PNG)]
                 f.save()
+                if synced:
+                    named = album + " (Remastered)" if how == "itunes-renamed" else album
+                    itdb.append("\t".join([rel, title, artist, artist, named, str(ti + 1),
+                                           str(secs * 1000), art_src]))
             elif how in ("ogg", "ogg-coverart", "opus"):
                 opus = how == "opus"
                 out = base + (".opus" if opus else ".ogg")
@@ -250,6 +332,15 @@ def main():
         expected["albums"].append({"artist": artist, "album": album, "how": how or "none",
                                    "tracks": titles, "cover": album not in NO_COVER, "index": ai})
     expected["artists"] = len({a["artist"] for a in expected["albums"]})
+    # the iTunes database and artwork, as iTunes leaves them on a nano 2G
+    lst = os.path.join(root, "itunes-covers", "songs.txt")
+    open(lst, "w").write("\n".join(itdb) + "\n")
+    tool = os.path.join(root, "itunes-covers", "mkitdb")
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mkitdb.c")
+    flags = subprocess.run(["pkg-config", "--cflags", "--libs", "libgpod-1.0"], capture_output=True,
+                           text=True, check=True).stdout.split()
+    subprocess.run(["cc", src, "-o", tool] + flags, check=True)
+    subprocess.run([tool, root, lst], check=True)
     json.dump(expected, open(os.path.join(root, "expected.json"), "w"), indent=1)
     print("%d albums, %d tracks, %d artists" % (len(ALBUMS), expected["tracks"], expected["artists"]))
 

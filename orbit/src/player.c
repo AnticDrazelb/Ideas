@@ -103,4 +103,18 @@ void player_set_shuffle(int on)
 }
 
 void player_set_repeat(int mode) { repeat = mode; }
-void player_set_volume(int pct)  { volume = pct < 0 ? 0 : pct > 100 ? 100 : pct; plat_audio_volume(volume); }
+
+/* one notch of the wheel: 4 % */
+void player_volume_step(int notches)
+{
+    int v = volume + notches * 4;
+    volume = v < 0 ? 0 : v > 100 ? 100 : v;
+    plat_audio_volume(volume);
+}
+
+int player_state(void)  { return qpos < 0 ? PS_NONE : playing ? PS_PLAYING : PS_PAUSED; }
+int player_resume(void) { return 0; }     /* the simulator forgets everything on reload */
+const char *player_title(void)      { return player_track() >= 0 ? lib_track(player_track()) : ""; }
+int player_album(void)              { return player_track() >= 0 ? lib_track_album(player_track()) : -1; }
+const char *player_album_name(void) { return player_album() >= 0 ? lib_album(player_album()) : ""; }
+const char *player_artist(void)     { return player_album() >= 0 ? lib_artist(lib_album_artist(player_album())) : ""; }

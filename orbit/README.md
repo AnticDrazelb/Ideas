@@ -24,15 +24,17 @@ scroll events into wheel positions and button presses.
 |---|---|
 | **Drag around the wheel** | scroll. It's a real circular gesture, reported as absolute positions 0–95 per turn, the same as the iPod's wheel sensor |
 | **Tap MENU / ⏮ / ⏭ / ⏯ on the wheel** | buttons (a tap that doesn't turn) |
-| **Centre button**, <kbd>Enter</kbd> | select |
+| **Centre button**, <kbd>Enter</kbd> | select; in Now Playing, scrub |
 | <kbd>↑</kbd> <kbd>↓</kbd>, scroll wheel, trackpad | turn the wheel |
 | <kbd>Esc</kbd> | menu / back |
-| <kbd>Space</kbd> | play / pause |
-| <kbd>←</kbd> | previous |
-| <kbd>→</kbd> | next in Now Playing; elsewhere it opens, like the centre button |
+| <kbd>Space</kbd> | play / pause, or carry on where the music stopped |
+| <kbd>→</kbd> (⏭) | open, like the centre button; in Now Playing, the next song, and held, fast-forward |
+| <kbd>←</kbd> (⏮) | back, like MENU; in Now Playing, the previous song, and held, rewind |
 | <kbd>H</kbd> | hold switch |
 
-In Now Playing, the wheel sets the volume. Press select and it scrubs instead.
+In Now Playing, the wheel sets the volume a notch (a sixteenth of a turn) at a time,
+so a brush, a resting thumb or the wobble of a button press changes nothing. Press
+select and it scrubs instead; the song only jumps if you turned.
 
 The library (10 artists, 13 albums, 96 songs) is fictional, and its covers are painted
 procedurally by `src/sim.c`. Playback is a clock: no audio is decoded.
@@ -60,9 +62,9 @@ src/
 rockbox/
   orbit_rb.c  the iPod platform, as a Rockbox plugin: wheel and buttons in, LCD out,
               the library from Rockbox's database, playback through Rockbox's
-              playlist and settings, cover art (folder images, or embedded in
-              MP3/FLAC/MP4/Ogg/Opus, read by ORBIT itself where Rockbox can't)
-              with a disk cache. Builds against Rockbox 3.15, 4.0 and current.
+              playlist and settings, cover art (iTunes' ArtworkDB, folder
+              images, or embedded in MP3/FLAC/MP4/Ogg/Opus, read by ORBIT
+              itself where Rockbox can't) with a disk cache. Builds against Rockbox 3.15, 4.0 and current.
   orbit.make, SOURCES   the plugin's build rules inside Rockbox's tree
   add-to-rockbox.sh     copies ORBIT into a Rockbox checkout and registers it
   test/       automated tests that drive ORBIT in Rockbox's own simulator
@@ -77,12 +79,15 @@ tools/
   build.sh    assets → wasm → ARM940T compile check → index.html
   shell.html  the simulator page (the wasm is inlined into it)
   shots.js    Playwright: drives every screen, saves the LCD at 3×
+  coretest.js node: drives the wasm core through the wheel and buttons and
+              checks what it does (volume, seeking, Now Playing, navigation)
   bench.c/.sh counts ARM instructions per frame under qemu-arm
 ```
 
 ```
 ./tools/build.sh                 # needs clang (wasm32 + arm targets), lld, python3 + Pillow, node
 node tools/shots.js build/shots  # needs Playwright
+node tools/coretest.js           # after build.sh
 ./tools/bench.sh                 # needs qemu-user; takes a few minutes
 ```
 
@@ -164,25 +169,31 @@ measured on hardware.
 - The interface, end to end:
   - home with a live now-playing card, artists, an album carousel, album track
     lists, and all songs with accelerated scrolling and a fast-scroll letter
-  - Now Playing (blurred backdrop, volume, scrubbing)
+  - Now Playing (blurred backdrop, volume in notches, scrubbing, hold ⏮ ⏭ to
+    rewind and fast-forward), always one press from home
   - settings (shuffle, repeat, accent colour, wheel clicks, reduce motion), hold,
     and toasts
 - The Rockbox plugin (`rockbox/`), which runs it on the iPod with:
   - the real library from Rockbox's database
   - real playback through Rockbox: queue, shuffle, repeat, volume, seek, auto-advance
-  - cover art from folder images or embedded in the files, cached on disk
+  - cover art from iTunes' own artwork database, folder images, or embedded in
+    the files, cached on disk
+  - carrying on after a stop or power-off from the same song and place
   - the iPod's absolute wheel position
   - USB, backlight and power handling
   - builds for Rockbox 3.15, 4.0 and the development build, with the same
     behaviour on each, and an installer that reads which one the iPod runs
 - Automated tests in Rockbox's own nano 2G simulator, which is real Rockbox
   firmware compiled for a PC (`rockbox/test/`), on 3.15, 4.0, the development
-  build and the 17 December 2026 daily build, 46 checks each (44 on 3.15):
+  build and the 17 December 2026 daily build, 62 checks each (60 on 3.15):
   - the library, every way a cover can be stored (checked pixel by pixel),
-    playback, shuffle, repeat, volume, the end of an album, leaving and
-    re-entering, booting straight into ORBIT, and opening with no database
-    or one that isn't ready
+    iTunes artwork, playback, seeking, shuffle, repeat, volume, the end of an
+    album, leaving and re-entering, resuming after power-off, booting straight
+    into ORBIT, and opening with no database or one that isn't ready
   - a 2,400-song library under the iPod's real memory budget
+- Tests of the core itself (`tools/coretest.js`, on the WebAssembly build) for
+  what the simulator can't do: finger positions on the wheel, so jitter and
+  brushes are shown not to touch the volume
 
 **On a real iPod:** ORBIT has started on a nano 2G (December 2026) and draws as it
 does in the simulator. Still to confirm there: how the wheel feels at its sampling

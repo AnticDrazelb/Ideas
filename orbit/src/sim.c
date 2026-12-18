@@ -7,6 +7,7 @@
 #include "fx.h"
 #include "lib.h"
 #include "plat.h"
+#include "player.h"
 
 #ifdef __wasm__
 #define EXPORT(name) __attribute__((export_name(#name)))
@@ -250,3 +251,7 @@ EXPORT(sim_battery) void sim_battery(int pct, int chg) { orbit_set_battery(pct, 
 /* test hook: jump the current song to `ms` (used by the screenshot script) */
 EXPORT(sim_seek) void sim_seek(uint32_t ms) { plat_audio_seek(ms); }
 EXPORT(sim_volume) int sim_volume(void) { return a_volume; }
+/* for tools/coretest.js: where the UI is, and what's playing */
+EXPORT(sim_where) const char *sim_where(void) { return orbit_where(); }
+EXPORT(sim_elapsed) uint32_t sim_elapsed(void) { return player_elapsed(); }
+EXPORT(sim_title) const char *sim_title(void) { return player_title(); }

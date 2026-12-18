@@ -16,6 +16,9 @@
 
 #define SB_H    15
 #define DETENT  4               /* wheel positions per list row: 24 rows per turn */
+#define NOTCH   6               /* positions per volume notch in Now Playing: 16 per turn */
+#define QUIET   250             /* ms after a button during which the wheel is ignored */
+#define SEEK_HOLD 450           /* ms ⏮/⏭ must be held in Now Playing to seek */
 #define MAXV    8
 #define MAXIDS  128
 #ifndef ORBIT_MAX_TRACKS
@@ -50,14 +53,18 @@ static spring_t tr;                         /* 0..256: push/pop progress */
 static struct {
     uint32_t now, last;
     int acc_ms, clock_h, clock_m, batt, charging, hold;
-    int wlast, wpend, vel, clicked;
+    int wlast, wpend, wkeys, lifted, vel, clicked;
+    int buttons;                 /* held down now */
+    uint32_t btn_t;              /* last pressed or let go */
     int click_sound, reduce, accent_mode;
     uint32_t acc_from, acc_to, acc_t, accent;
     uint32_t glow_from, glow_to, glow_t, glow;
     /* now playing */
     spring_t np, volbar, scrubv;
-    int np_open, scrub, bd_album, last_track;
-    uint32_t scrub_ms, scrub_t, vol_t, track_t, bd_t;
+    int np_open, np_acc, scrub, scrub_moved, bd_album;
+    uint32_t np_t, scrub_ms, scrub_t, vol_t, track_t, bd_t, song;
+    int hold_btn, seeking;       /* ⏮/⏭ held in Now Playing */
+    uint32_t hold_t0, seek_ms;
     /* overlays */
     spring_t toast;
     char toast_msg[40];
@@ -238,7 +245,7 @@ static void push(int kind, int arg)
     *v = (view_t){ 0 };
     v->kind = kind; v->arg = arg; v->sel_t = S.now;
     switch (kind) {
-    case V_HOME:     v->had_card = player_track() >= 0; v->n = HOME_N + v->had_card; v->title = "Orbit"; break;
+    case V_HOME:     v->had_card = player_state() != PS_NONE; v->n = HOME_N + v->had_card; v->title = "Orbit"; break;
     case V_ARTISTS:  v->n = lib_artists(); v->title = "Artists"; break;
     case V_ALBUMS:
         if (arg < 0) { v->n = MIN(lib_albums(), MAXIDS); for (int i = 0; i < v->n; i++) v->ids[i] = i; v->title = "Albums"; }
@@ -274,17 +281,28 @@ static void pop(void)
     set(&tr, 0);
 }
 
+/* Opened the moment music is asked for, before the player has it going:
+ * if nothing has started within a couple of seconds it closes again. */
 static void open_np(void)
 {
-    if (player_track() < 0) return;
-    S.np_open = 1;
+    S.np_open = 1; S.np_t = S.now;
     set(&S.np, Q8(256));
 }
 
 static void close_np(void)
 {
-    S.np_open = 0; S.scrub = 0;
+    S.np_open = 0; S.scrub = 0; S.seeking = 0; S.hold_btn = 0;
     set(&S.np, 0); set(&S.scrubv, 0);
+}
+
+/* PLAY: pause and carry on; with nothing playing, pick up where the music
+ * stopped, or failing that play everything */
+static void play_pressed(void)
+{
+    int st = player_state();
+    if (st == PS_PLAYING || st == PS_PAUSED) { player_toggle(); return; }
+    if (st == PS_RESUME && player_resume()) { open_np(); return; }
+    if (n_titles) { player_play(all_by_title, n_titles, -1); open_np(); }
 }
 
 static void play_all(int first)
@@ -298,7 +316,11 @@ static void activate(view_t *v)
     switch (v->kind) {
     case V_HOME: {
         int i = v->sel - v->had_card;
-        if (i < 0) { open_np(); return; }
+        if (i < 0) {
+            if (player_state() == PS_RESUME) player_resume();
+            open_np();
+            return;
+        }
         if (i == 0) push(V_ARTISTS, 0);
         else if (i == 1) push(V_ALBUMS, -1);
         else if (i == 2) push(V_SONGS, 0);
@@ -393,8 +415,8 @@ static void status_items(uint32_t c)
     *d++ = (char)('0' + S.clock_m / 10); *d++ = (char)('0' + S.clock_m % 10); *d = 0;
     text(&f_small, 8, 11, t, c, 256);
     battery(LCD_W - 29, 3, c);
-    if (player_track() >= 0)
-        icon(player_playing() ? I_PLAY_S : I_PAUSE_S, LCD_W - 40, 3, c, 200);
+    if (player_state() != PS_NONE)
+        icon(player_state() == PS_PLAYING ? I_PLAY_S : I_PAUSE_S, LCD_W - 40, 3, c, 200);
 }
 
 static void status_bar(const char *t1, int a1, const char *t2, int a2)
@@ -408,13 +430,13 @@ static void status_bar(const char *t1, int a1, const char *t2, int a2)
 
 static void now_card(int x, int y, int w, int h)
 {
-    int t = player_track(), al = lib_track_album(t);
+    int al = player_album();
     rrect(x, y, w, h, 10, mix(SURF, S.accent, 56), 256);
     int as = h - 10;
     art_draw(al, x + 5, y + 5, as, 6, 256);
     int tx = x + as + 12, tw = w - (tx - x) - 22;
-    text_fit(&f_body, tx, y + h / 2 - 2, lib_track(t), tw, WHITE, 256);
-    text_fit(&f_small, tx, y + h / 2 + 10, lib_artist(lib_album_artist(al)), tw, RGB(205, 205, 215), 256);
+    text_fit(&f_body, tx, y + h / 2 - 2, player_title(), tw, WHITE, 256);
+    text_fit(&f_small, tx, y + h / 2 + 10, player_artist(), tw, RGB(205, 205, 215), 256);
     uint32_t len = player_length(), el = player_elapsed();
     int pw = w - (tx - x) - 10;
     rrect(tx, y + h - 6, pw, 2, 1, WHITE, 50);
@@ -497,7 +519,7 @@ static void draw_row(view_t *v, int i, int y, int h, int t)
     }
     case V_ABOUT: {
         static const char *labels[] = { "Version", "Device", "SoC", "CPU", "Display", "Songs", "Albums", "Typeface" };
-        static const char *vals[] = { "0.1 preview", "iPod nano 2G", "Samsung S5L8701", "ARM940T · 192 MHz",
+        static const char *vals[] = { "0.2", "iPod nano 2G", "Samsung S5L8701", "ARM940T · 192 MHz",
                                       "176×132 · 147 dpi", 0, 0, "Inter" };
         text(&f_body, 14, y + 15, labels[i], c1, 256);
         const char *val = vals[i];
@@ -600,10 +622,19 @@ static void draw_view(view_t *v)
 
 /* ---------------------------------------------------------------- now playing */
 
+static uint32_t song_id(void)
+{
+    uint32_t h = 2166136261u;
+    for (const char *p = player_title(); *p; p++) h = (h ^ (unsigned char)*p) * 16777619u;
+    for (const char *p = player_album_name(); *p; p++) h = (h ^ (unsigned char)*p) * 16777619u;
+    return h;
+}
+
 static void ensure_backdrop(int visible)
 {
-    int t = player_track(), al = t >= 0 ? lib_track_album(t) : -1;
-    if (t != S.last_track) { S.last_track = t; S.track_t = S.now; }
+    int al = player_album();
+    uint32_t id = song_id();
+    if (id != S.song) { S.song = id; S.track_t = S.now; }
     if (al == S.bd_album) return;
 #ifndef ORBIT_LOWMEM
     if (visible) { for (int i = 0; i < LCD_W * LCD_H; i++) bd_old[i] = bd_new[i]; S.bd_t = S.now; }
@@ -624,9 +655,11 @@ static void draw_np(void)
     if (fade < 256) { fill(0, 0, LCD_W, LCD_H, 0); image(bd_new, LCD_W, LCD_H, 0, 0, 0, fade); }
 #endif
     else image(bd_new, LCD_W, LCD_H, 0, 0, 0, 256);
-    int t = player_track();
-    if (t < 0) return;
-    int al = lib_track_album(t);
+    if (player_state() == PS_NONE) {               /* asked for, not going yet */
+        text_center(&f_body, LCD_W / 2, 70, "Starting…", 160, RGB(220, 220, 228), 200);
+        return;
+    }
+    int al = player_album();
     char buf[48];
 
     status_items(RGB(235, 235, 240));
@@ -640,9 +673,9 @@ static void draw_np(void)
     shadow(9, 22, 64, 64, 9, 190);
     art_draw(al, 9, 22, 64, 9, 256);
     int tx = 82, tw = LCD_W - tx - 7;
-    marquee(&f_title, tx, 40, tw, lib_track(t), WHITE, 256, S.track_t);
-    text_fit(&f_body, tx, 56, lib_artist(lib_album_artist(al)), tw, RGB(228, 228, 236), 236);
-    text_fit(&f_small, tx, 70, lib_album(al), tw, RGB(200, 200, 212), 200);
+    marquee(&f_title, tx, 40, tw, player_title(), WHITE, 256, S.track_t);
+    text_fit(&f_body, tx, 56, player_artist(), tw, RGB(228, 228, 236), 236);
+    text_fit(&f_small, tx, 70, player_album_name(), tw, RGB(200, 200, 212), 200);
     int fx = tx;
     uint32_t ic = mix(S.accent, WHITE, 120);
     if (player_shuffle()) { icon(I_SHUFFLE, fx, 76, ic, 256); fx += 18; }
@@ -651,7 +684,8 @@ static void draw_np(void)
         if (player_repeat() == PL_REPEAT_ONE) text(&f_small, fx + 13, 86, "1", ic, 256);
     }
 
-    uint32_t len = player_length(), el = S.scrub ? S.scrub_ms : player_elapsed();
+    uint32_t len = player_length();
+    uint32_t el = S.seeking ? S.seek_ms : S.scrub && S.scrub_moved ? S.scrub_ms : player_elapsed();
     int vb = UNQ8(S.volbar.x), sv = UNQ8(S.scrubv.x), pa = 256 - vb;
     int bx = 10, bw = LCD_W - 20, by = 101, th = 3 + (sv * 3 >> 8);
     int fw = frac(bw, el, len);
@@ -669,7 +703,7 @@ static void draw_np(void)
         int ta = (256 - sv) * pa >> 8;
         if (ta > 0) {
             icon(I_PREV, 54, 111, WHITE, ta * 200 >> 8);
-            icon(player_playing() ? I_PAUSE_L : I_PLAY_L, 82, 109, WHITE, ta);
+            icon(player_state() == PS_PLAYING ? I_PAUSE_L : I_PLAY_L, 82, 109, WHITE, ta);
             icon(I_NEXT, 110, 111, WHITE, ta * 200 >> 8);
         }
         if (sv > 0) { mmss(buf, el); text_center(&f_body, LCD_W / 2, 121, buf, 80, WHITE, sv * pa >> 8); }
@@ -719,7 +753,7 @@ static int held(void)
 
 void orbit_wheel_touch(int pos)
 {
-    if (pos < 0) { S.wlast = -1; return; }
+    if (pos < 0) { if (S.wlast >= 0) S.lifted = 1; S.wlast = -1; return; }
     if (S.wlast >= 0) {
         int d = pos - S.wlast;
         if (d > WHEEL_STEPS / 2) d -= WHEEL_STEPS;
@@ -729,59 +763,105 @@ void orbit_wheel_touch(int pos)
     S.wlast = pos;
 }
 
-void orbit_wheel_step(int steps) { S.wpend += steps; }
+/* keys and scroll wheels: deliberate, DETENT positions a step */
+void orbit_wheel_step(int steps) { S.wkeys += steps; }
 
-static void np_wheel(int steps)
+/* The wheel in Now Playing sets the volume, or the place in the song while
+ * scrubbing, a notch at a time: a notch is NOTCH positions of a finger (a
+ * sixteenth of a turn) or one key or scroll step. A finger that hasn't moved
+ * a whole notch since it touched does nothing at all, so resting a thumb on
+ * the wheel, brushing it, or the wobble of pressing a button never changes
+ * what you hear. */
+static void np_wheel(int touch, int keys)
 {
-    int mult = S.vel > 150 ? MIN(256 * 10, 256 + (S.vel - 150) * 4) : 256;
+    int notches = keys / DETENT + (keys % DETENT ? (keys > 0 ? 1 : -1) : 0);
+    S.np_acc += touch;
+    if (S.np_acc >= NOTCH || S.np_acc <= -NOTCH) { notches += S.np_acc / NOTCH; S.np_acc = 0; }
+    if (!notches) return;
     if (S.scrub) {
-        int ms = (int)S.scrub_ms + ((steps * 500 * mult) >> 8);
+        int mult = S.vel > 150 ? MIN(256 * 10, 256 + (S.vel - 150) * 4) : 256;
+        if (!S.scrub_moved) { S.scrub_moved = 1; S.scrub_ms = player_elapsed(); }
+        int ms = (int)S.scrub_ms + ((notches * 3000 * mult) >> 8);
         S.scrub_ms = (uint32_t)CLAMP(ms, 0, (int)player_length());
         S.scrub_t = S.now;
+        S.clicked = 1;
         return;
     }
     int before = player_volume();
-    player_set_volume(before + steps);
+    player_volume_step(notches);
     if (player_volume() != before) S.clicked = 1;
     S.vol_t = S.now;
     set(&S.volbar, Q8(256));
 }
 
+static void seek_cancel(void)
+{
+    if (S.seeking) set(&S.scrubv, 0);
+    S.seeking = 0; S.hold_btn = 0;
+}
+
+static void scrub_end(int commit)
+{
+    if (commit && S.scrub_moved) player_seek(S.scrub_ms);
+    S.scrub = 0; S.scrub_moved = 0;
+    set(&S.scrubv, 0);
+}
+
+/* The buttons, the same everywhere:
+ *   MENU      back (hold it: leave ORBIT)
+ *   ⏮ ⏭       in lists: back, and open (the centre button's switch is the
+ *             first thing to wear out on these iPods, so it's never needed);
+ *             in Now Playing: previous and next song, or hold to rewind and
+ *             fast-forward
+ *   ⏯         play and pause; with nothing playing, carry on where you were
+ *   centre    open; in Now Playing, move through the song with the wheel
+ *             (press again to jump there, MENU to leave it be) */
 void orbit_button(int btn, int down)
 {
     if (btn == BTN_HOLD) {
         S.hold = down; S.hold_t = S.now;
         toast(I_LOCK, down ? "Hold on" : "Unlocked");
+        if (down) seek_cancel();          /* a ⏮/⏭ held as the switch went on */
         return;
     }
-    if (!down || held()) return;
+    if (down) S.buttons |= btn; else S.buttons &= ~btn;
+    S.btn_t = S.now;
+    if (S.hold) { if (down) held(); seek_cancel(); return; }
     int np = S.np_open;
+    if (!down) {
+        /* ⏮ ⏭ in Now Playing act when let go: a tap skips, a hold seeks */
+        if (btn == S.hold_btn) {
+            S.hold_btn = 0;
+            if (S.seeking) { player_seek(S.seek_ms); S.seeking = 0; set(&S.scrubv, 0); }
+            else if (np && player_state() != PS_NONE) {
+                if (btn == BTN_NEXT) player_next(); else player_prev();
+            }
+        }
+        return;
+    }
     switch (btn) {
     case BTN_MENU:
-        if (np && S.scrub) { S.scrub = 0; set(&S.scrubv, 0); }
+        if (np && S.seeking) seek_cancel();
+        else if (np && S.scrub) scrub_end(0);
         else if (np) close_np();
         else pop();
         break;
     case BTN_SELECT:
-        if (np) {
-            if (!S.scrub) { S.scrub = 1; S.scrub_ms = player_elapsed(); S.scrub_t = S.now; set(&S.scrubv, Q8(256)); set(&S.volbar, 0); }
-            else { player_seek(S.scrub_ms); S.scrub = 0; set(&S.scrubv, 0); }
-        } else { finish_pop(); activate(top()); }
+        if (!np) { finish_pop(); activate(top()); }
+        else if (S.scrub) scrub_end(1);
+        else if (player_state() != PS_NONE && !S.seeking) {
+            S.scrub = 1; S.scrub_moved = 0; S.scrub_t = S.now; S.np_acc = 0;
+            set(&S.scrubv, Q8(256)); set(&S.volbar, 0);
+        }
         break;
     case BTN_PLAY:
-        if (player_track() < 0) { play_all(-1); open_np(); }
-        else player_toggle();
+        play_pressed();
         break;
     case BTN_NEXT:
-        /* Outside Now Playing, ⏭ opens what's selected, like the centre
-         * button (whose switch is the first thing to wear out on these
-         * iPods). In Now Playing it's the next song. */
-        if (!np) { finish_pop(); activate(top()); break; }
-        /* fall through */
     case BTN_PREV:
-        if (player_track() < 0) break;
-        if (btn == BTN_NEXT) player_next(); else player_prev();
-        if (!np) toast(btn == BTN_NEXT ? I_NEXT : I_PREV, lib_track(player_track()));
+        if (np) { if (S.scrub) scrub_end(0); S.hold_btn = btn; S.hold_t0 = S.now; }
+        else if (btn == BTN_NEXT) { finish_pop(); activate(top()); }
+        else pop();
         break;
     }
 }
@@ -832,7 +912,7 @@ static int cmp_title(int a, int b)
 void orbit_init(void)
 {
     S.wlast = -1; S.click_sound = 1; S.batt = 80; S.clock_h = 9; S.clock_m = 41;
-    S.bd_album = -2; S.last_track = -2;
+    S.bd_album = -2; S.song = 1;
     S.accent = S.acc_to = S.acc_from = DEFAULT_ACCENT;
     spring_init(&S.np, 0, SPR_SHEET);
     spring_init(&S.volbar, 0, SPR_SNAPPY);
@@ -869,23 +949,42 @@ void orbit_frame(uint32_t now)
     player_tick();
 
     /* wheel: velocity first (it drives acceleration), then route */
-    int w = S.wpend; S.wpend = 0;
+    int w = S.wpend, k = S.wkeys; S.wpend = S.wkeys = 0;
     if (dt > 0) {
-        int inst = ABS(w) * 1000 / dt;
-        S.vel = w ? (S.vel + inst * 2) / 3 : S.vel * 3 / 4;
+        int inst = ABS(w + k) * 1000 / dt;
+        S.vel = w || k ? (S.vel + inst * 2) / 3 : S.vel * 3 / 4;
     }
-    if (w && held()) w = 0;
-    if (w) {
-        if (S.np_open) np_wheel(w);
-        else { finish_pop(); list_wheel(top(), w); }
+    /* a thumb on the wheel moves a little as it presses a button: not a turn */
+    if (S.buttons || S.now - S.btn_t < QUIET) { w = 0; S.np_acc = 0; top()->acc = 0; }
+    if ((w || k) && held()) w = k = 0;
+    if (w || k) {
+        if (S.np_open) np_wheel(w, k);
+        else { finish_pop(); list_wheel(top(), w + k); }
+    }
+    if (S.lifted) {                    /* a finger let go: part-turns don't carry over */
+        S.lifted = 0; S.np_acc = 0; top()->acc = 0;
     }
     if (S.clicked && S.click_sound) plat_click();
     S.clicked = 0;
 
+    /* ⏮ ⏭ held in Now Playing: rewind and fast-forward, faster after 2 s */
+    if (S.hold_btn && S.np_open) {
+        int ms = (int)(S.now - S.hold_t0);
+        if (!S.seeking && ms > SEEK_HOLD && player_state() != PS_NONE) {
+            S.seeking = 1; S.seek_ms = player_elapsed();
+            set(&S.scrubv, Q8(256)); set(&S.volbar, 0);
+        }
+        if (S.seeking) {
+            int rate = ms < 2500 ? 6 : 20, len = (int)player_length();
+            int to = (int)S.seek_ms + dt * rate * (S.hold_btn == BTN_NEXT ? 1 : -1);
+            S.seek_ms = (uint32_t)CLAMP(to, 0, MAX(0, len - 1000));
+        }
+    }
+
     /* home grows a now-playing card the moment something plays */
     view_t *home = &vs[0];
-    int hc = player_track() >= 0;
-    if (!hc && S.np_open) close_np();                 /* the music stopped */
+    int hc = player_state() != PS_NONE;
+    if (!hc && S.np_open && S.now - S.np_t > 2500) close_np();   /* the music stopped */
     if (hc != home->had_card) {
         home->had_card = hc; home->n = HOME_N + hc;
         home->sel = CLAMP(home->sel + (hc ? 1 : -1), 0, home->n - 1);
@@ -897,12 +996,12 @@ void orbit_frame(uint32_t now)
     /* timers */
     if (S.toast.target && S.now - S.toast_t > 1600) set(&S.toast, 0);
     if (S.volbar.target && S.now - S.vol_t > 1400) set(&S.volbar, 0);
-    if (S.scrub && S.now - S.scrub_t > 2500) { player_seek(S.scrub_ms); S.scrub = 0; set(&S.scrubv, 0); }
+    if (S.scrub && S.now - S.scrub_t > 2500) scrub_end(1);   /* jumps only if the wheel moved it */
 
     /* accent colour follows the music (or the chosen preset) */
-    int track = player_track();
+    int playing_al = player_album();
     uint32_t want = S.accent_mode ? presets[S.accent_mode]
-                  : track >= 0 ? (uint32_t)album_accent(lib_track_album(track)) : DEFAULT_ACCENT;
+                  : playing_al >= 0 ? (uint32_t)album_accent(playing_al) : DEFAULT_ACCENT;
     if (want != S.acc_to) { S.acc_from = S.accent; S.acc_to = want; S.acc_t = S.now; }
     int at = S.reduce ? 256 : CLAMP((int)(S.now - S.acc_t) * 256 / 500, 0, 256);
     S.accent = mix(S.acc_from, S.acc_to, ease_out(at));

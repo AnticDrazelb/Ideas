@@ -61,11 +61,13 @@ class Sim:
 
     # ------------------------------------------------------------ the disk
     def prepare(self, music, dbtool):
-        shutil.rmtree(os.path.join(self.disk, "Music"), ignore_errors=True)
-        shutil.copytree(os.path.join(music, "Music"), os.path.join(self.disk, "Music"))
+        for top in ("Music", "iPod_Control"):
+            shutil.rmtree(os.path.join(self.disk, top), ignore_errors=True)
+            if os.path.isdir(os.path.join(music, top)):
+                shutil.copytree(os.path.join(music, top), os.path.join(self.disk, top))
         for f in os.listdir(self.rbdir):
             if (f.startswith("database_") or f.startswith(".playlist_control") or f.startswith(".resume")
-                    or f.startswith("config.cfg") or f in ("shortcuts.txt", "database.log")):
+                    or f.startswith("config.cfg") or f in ("shortcuts.txt", "database.log", "nvram.bin")):
                 os.remove(os.path.join(self.rbdir, f))
         shutil.rmtree(os.path.join(self.rbdir, "orbit"), ignore_errors=True)
         self.start_in(None)
@@ -336,6 +338,12 @@ def run(simdir, dbtool, lib, out, big=None):
                   lib_ln and (int(lib_ln.group(1)), int(lib_ln.group(2)), int(lib_ln.group(3)), lib_ln.group(4))
                   == (exp["tracks"], len(exp["albums"]), exp["artists"], "0"),
                   lib_ln.group(0) if lib_ln else "no library line")
+        ia = sim.wait(r"^ipod art albums=(\d+) pictures=(\d+) by_path=(\d+)", 0, 5)
+        synced = sum(1 for a in exp["albums"] if a["how"] in ("itunes", "itunes-png", "itunes-wide"))
+        renamed = sum(len(a["tracks"]) for a in exp["albums"] if a["how"] == "itunes-renamed")
+        rep.check("iTunes' own artwork found for the synced albums (iTunesDB + ArtworkDB); "
+                  "songs iTunes names differently kept by path",
+                  ia and ia.groups() == (str(synced), str(synced), str(renamed)), ia and ia.group(0))
         sim.lcd("01-home")
         n = sim.mark()
         sim.calibrate()
@@ -364,10 +372,13 @@ def run(simdir, dbtool, lib, out, big=None):
             # Rockbox decodes progressive JPEGs from the 2025 development
             # builds on (API 287 here); 4.0 and older can't
             want = a["cover"] or (a["how"] == "progressive.jpg" and api_no >= 287)
+            # where it should come from, where that's certain
+            src_want = ("ipod" if a["how"].startswith("itunes") else
+                        "extracted" if a["how"] in ("m4a-exif", "m4a-png-jpeg") else None)
             if want:
                 cache = os.path.join(sim.rbdir, "orbit", "%08x.565" % fnv(a["album"], fnv(a["artist"], 2166136261)))
                 err = cover_error(cache, os.path.join(lib, "expected-%02d.png" % a["index"])) if os.path.exists(cache) else 999
-                rep.check("cover: %s (%s)" % (name, a["how"]), w > 0 and err < 24,
+                rep.check("cover: %s (%s)" % (name, a["how"]), w > 0 and err < 24 and src_want in (None, src),
                           "%s %dx%d, differs from the source by %.1f/255" % (src, w, h, err))
             else:
                 rep.check("cover: %s (%s) shows the placeholder" % (name, a["how"]), w == 0, src)
@@ -408,15 +419,38 @@ def run(simdir, dbtool, lib, out, big=None):
         ok2 = sim.wait(r"^toggle playing=1", n, 3)
         rep.check("pause and resume", ok1 and ok2)
 
+        # hold ⏭ / ⏮ in Now Playing: fast-forward and rewind through the song
+        song = sim.last(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$").group(3)
         n = sim.mark()
-        vol0 = sim.last(r"volume pct=(\d+)")
-        sim.key(sim.down_key, times=3, gap=0.25)
-        m = sim.wait(r"^volume pct=(\d+) db=(-?\d+)", n, 3)
+        sim.hold(NEXT, 1.4)
+        ff = sim.wait(r"^seek ms=(\d+)", n, 2)
+        lines = sim.read()[n:]
+        rep.check("hold ⏭: fast-forwards in the song (it doesn't skip it)",
+                  ff and int(ff.group(1)) > 3000 and "next" not in lines
+                  and not any(l.startswith("now ") for l in lines), lines)
+        n = sim.mark()
+        sim.hold(PREV, 1.0)
+        rw = sim.wait(r"^seek ms=(\d+)", n, 2)
+        lines = sim.read()[n:]
+        rep.check("hold ⏮: rewinds in the same song",
+                  ff and rw and int(rw.group(1)) < int(ff.group(1))
+                  and not any(l.startswith("prev") or l.startswith("now ") for l in lines), lines)
+
+        # each key (a scroll step: a notch of the wheel) is one notch, 2 dB
         time.sleep(0.5)
-        v = sim.last(r"^volume pct=(\d+) db=(-?\d+)")
-        rep.check("the wheel sets the volume in Now Playing", m, v and v.group(0))
+        n = sim.mark()
+        sim.key(sim.down_key, times=3, gap=0.3)
+        time.sleep(0.6)
+        up = [int(l.split("db=")[1]) for l in sim.read()[n:] if l.startswith("volume pct=")]
         sim.lcd("04-volume")
-        sim.key(sim.up_key, times=3, gap=0.25)
+        rep.check("the wheel turns the volume a notch (2 dB) at a time in Now Playing",
+                  len(up) >= 2 and up == [-20 + 2 * (i + 1) for i in range(len(up))], up)
+        n = sim.mark()
+        sim.key(sim.up_key, times=len(up), gap=0.3)
+        time.sleep(0.6)
+        down = [int(l.split("db=")[1]) for l in sim.read()[n:] if l.startswith("volume pct=")]
+        rep.check("and back down the same way", down and down[-1] == -20
+                  and down == [up[-1] - 2 * (i + 1) for i in range(len(down))], down)
 
         # ---------------------------------------------------- shuffle mid-song
         sim.key(MENU, gap=0.6)              # close Now Playing
@@ -459,6 +493,11 @@ def run(simdir, dbtool, lib, out, big=None):
         sim.key(SELECT, times=3, gap=0.8)
         modes = [l for l in sim.read()[n:] if l.startswith("repeat mode=")]
         rep.check("repeat: all, one, off", modes == ["repeat mode=1", "repeat mode=2", "repeat mode=0"], modes)
+        n = sim.mark()
+        sim.key(PREV, gap=0.8)
+        w = sim.where()
+        rep.check("⏮ goes back outside Now Playing (and doesn't touch the music)",
+                  w and w[0] == "Orbit" and not any(l.startswith("prev") for l in sim.read()[n:]), w)
 
         # ---------------------------------------------------- the queue running on
         # (from a known place: shuffling may have left us on the last song)
@@ -530,6 +569,57 @@ def run(simdir, dbtool, lib, out, big=None):
         rep.check("shuffle all", p and p.group(1) == str(exp["tracks"]) and m and m.group(1) == "0"
                   and m.group(2) == str(exp["tracks"]), m and m.group(0))
         sim.lcd("08-shuffle-all")
+        time.sleep(1.5)
+        n = sim.act(PLAY, r"^toggle playing=0")
+        paused = sim.last(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$")
+        sim.hold(MENU, 1.6)
+        sim.stop()                         # the simulator powers off as the iPod does
+
+        # ---------------------------------------------------- after power-off: resume
+        sim.start()
+        n = sim.mark()
+        sim.launch()
+        r = sim.wait(r"^resumable index=(-?\d+) elapsed=(\d+) title=(.*)$", n, 10)
+        time.sleep(0.5)
+        w = sim.where()
+        rep.check("after power-off, home offers Now Playing for the song that was playing",
+                  r and paused and int(r.group(2)) > 1000 and r.group(3) == paused.group(3)
+                  and w and w[0] == "Orbit" and w[2] == "Now Playing",
+                  "%s / %s" % (r and r.group(0), w))
+        sim.lcd("09-resume")
+        n = sim.act(SELECT, r"^resume index=")
+        rs = sim.wait(r"^resume index=(-?\d+) elapsed=(\d+)", n, 1)
+        m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 10)
+        time.sleep(0.8)
+        w = sim.where()
+        rep.check("the card plays it again, from the same place in the same queue, in Now Playing",
+                  rs and r and rs.groups() == r.groups()[:2] and m and m.group(3) == r.group(3)
+                  and m.group(1) == paused.group(1) and m.group(2) == str(exp["tracks"]) and w and w[3] == 1,
+                  "%s / %s / %s" % (rs and rs.group(0), m and m.group(0), w))
+        n = sim.act(PREV, r"^prev elapsed=")
+        el = sim.wait(r"^prev elapsed=(\d+)", n, 1)
+        rep.check("it went on from where it stopped, not the start of the song",
+                  el and r and int(el.group(1)) >= int(r.group(2)) - 300, el and el.group(0))
+
+        # the same with ⏯, after pausing and powering off again
+        time.sleep(1.5)
+        sim.act(PLAY, r"^toggle playing=0")
+        paused = sim.last(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$")
+        sim.hold(MENU, 1.6)
+        sim.stop()
+        sim.start()
+        n = sim.mark()
+        sim.launch()
+        r = sim.wait(r"^resumable index=(-?\d+) elapsed=(\d+) title=(.*)$", n, 10)
+        time.sleep(0.5)
+        n = sim.act(PLAY, r"^resume index=")
+        rs = sim.wait(r"^resume index=(-?\d+) elapsed=(\d+)", n, 1)
+        m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 10)
+        time.sleep(0.8)
+        w = sim.where()
+        rep.check("⏯ on the home screen does the same",
+                  r and paused and r.group(3) == paused.group(3) and rs and rs.groups() == r.groups()[:2]
+                  and m and m.group(3) == r.group(3) and m.group(1) == paused.group(1) and w and w[3] == 1, "%s / %s / %s" % (r and r.group(0), m and m.group(0), w))
         sim.hold(MENU, 1.6)
         sim.stop()
 
@@ -544,7 +634,7 @@ def run(simdir, dbtool, lib, out, big=None):
             rep.check("ORBIT as the start screen: it opens at power-on, with the library",
                       m and m.group(1) == "1" and lib_ln and int(lib_ln.group(1)) == exp["tracks"] and ui,
                       m and m.group(0))
-            sim.lcd("09-start-screen")
+            sim.lcd("10-start-screen")
             n = sim.mark()
             sim.hold(MENU, 1.6)
             rep.check("and hold MENU still leaves it", sim.wait(r"^exit$", n, 3))
@@ -560,7 +650,7 @@ def run(simdir, dbtool, lib, out, big=None):
         n = sim.mark()
         sim.launch(ui=False)
         time.sleep(2)
-        sim.lcd("10-database-wait")
+        sim.lcd("11-database-wait")
         sim.key(MENU)
         left = sim.wait(r"^exit$", n, 3)
         rep.check("while ORBIT waits for the database, MENU leaves",
@@ -570,7 +660,7 @@ def run(simdir, dbtool, lib, out, big=None):
         sim.launch(ui=False)
         m = sim.wait(r"^db ready=(\d) waited=(\d+)", n, 30)
         time.sleep(0.5)
-        sim.lcd("11-database-not-ready")
+        sim.lcd("12-database-not-ready")
         lib_ln = sim.wait(r"^lib tracks=(\d+)", n, 10)
         ui = sim.wait(r"^ui ", n, 10)
         rep.check("if it never gets ready, ORBIT opens after 20 s, empty, and says why",
@@ -583,7 +673,8 @@ def run(simdir, dbtool, lib, out, big=None):
 
         # ---------------------------------------------------- no database yet
         for f in os.listdir(sim.rbdir):
-            if f.startswith("database_") or f.startswith(".playlist_control") or f.startswith(".resume"):
+            if (f.startswith("database_") or f.startswith(".playlist_control") or f.startswith(".resume")
+                    or f == "nvram.bin"):
                 os.remove(os.path.join(sim.rbdir, f))
         sim.start()
         n = sim.mark()
@@ -593,7 +684,7 @@ def run(simdir, dbtool, lib, out, big=None):
         rep.check("with no database, ORBIT says so at once instead of waiting",
                   m and m.group(1) == "0" and int(m.group(2)) < 100 and lib_ln and lib_ln.group(1) == "0",
                   m and m.group(0))
-        sim.lcd("12-no-database")
+        sim.lcd("13-no-database")
         n = sim.mark()
         sim.hold(MENU, 1.6)
         rep.check("and it can still be left", sim.wait(r"^exit$", n, 3))
@@ -613,7 +704,7 @@ def run(simdir, dbtool, lib, out, big=None):
             n = sim.open("Shuffle All")
             m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 60)
             rep.check("shuffle all of it", m and m.group(1) == "0" and int(m.group(2)) > 1500, m and m.group(0))
-            sim.lcd("13-big-library")
+            sim.lcd("14-big-library")
             sim.hold(MENU, 1.6)
     except Fail as e:
         rep.check("test run", False, e)

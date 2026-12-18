@@ -12,29 +12,40 @@ then checks two things:
 
 | file | |
 |---|---|
-| `make_testlib.py` | 16 fictional albums, 53 songs: one album per way a cover can be stored (folder JPEG/BMP, progressive JPEG, ID3v2.2/2.3/2.4 incl. unsynchronised and UTF-16, PNG before JPEG, FLAC, MP4, Ogg Vorbis/Opus, legacy COVERART). ID3 tags are written byte by byte. |
+| `make_testlib.py` | 23 fictional albums, 69 songs: one album per way a cover can be stored (folder JPEG/BMP, progressive JPEG, ID3v2.2/2.3/2.4 incl. unsynchronised and UTF-16, PNG before JPEG, FLAC, MP4 incl. Exif JPEG and PNG before JPEG, Ogg Vorbis/Opus, legacy COVERART), plus albums synced "by iTunes": songs in `iPod_Control/Music` with an iTunesDB and the artwork in iTunes' ArtworkDB and `.ithmb` files only (square, PNG-sourced, wide, none, and an album iTunes knows by another name than its tags). ID3 tags are written byte by byte. |
+| `mkitdb.c` | writes that iTunesDB and ArtworkDB with libgpod, as iTunes would for a nano 2G (built and run by `make_testlib.py`) |
 | `make_biglib.py` | 2,400 one-second songs, for the memory limit |
 | `rbtest.py` | the test: one simulator, one database tool, one library |
 
-## What it checks (46 per version; 44 on 3.15)
+## What it checks (62 per version; 60 on 3.15)
 
 - the library: song, album and artist counts from the database;
+- iTunes' artwork database: every synced album with artwork is found and
+  linked to its picture, by name, or by its songs' paths where iTunes' names
+  differ from the tags;
 - the wheel click is made as the selection moves (the simulator has no
   clicker, so this checks the call, not the sound);
 - every cover format: drawn, and matching the source picture (mean error
   under 24/255 per channel; typically 3-4), or the placeholder where Rockbox
-  can't decode the picture;
+  can't decode the picture; iTunes albums from iTunes' own artwork (wide
+  pictures kept wide), and MP4 covers Rockbox refuses from ORBIT's own reader;
 - playing the 3rd song of 8 shows "3 of 8"; next; previous early in a song goes
   back, later restarts; previous on the first song restarts; next on the last
   song does nothing; at the end playback stops and Now Playing closes;
-- pause and resume, volume from the wheel;
+- pause and resume; holding ⏭ fast-forwards and holding ⏮ rewinds, in the
+  same song; each wheel step turns the volume one 2 dB notch, up and back;
 - shuffle on mid-song: the same song carries on, first of the new order; off
   (switched with ⏭, which opens things outside Now Playing, without skipping
   the song): the same song, back at its place in the album;
 - repeat all, one, off;
+- ⏮ outside Now Playing goes back, and leaves the music alone;
 - the queue running on by itself;
 - leaving ORBIT with the music playing, and finding the same place on return;
 - Shuffle All;
+- switching off (the simulator shuts down as the iPod does) with the music
+  paused, then on: home offers Now Playing for that song; selecting it plays
+  the same song of the same queue from where it stopped, in Now Playing; ⏯ on
+  the home screen does the same after another power cycle;
 - ORBIT as the start screen (4.0 and later): Rockbox opens it at power-on,
   it waits for the database to load and shows the whole library, and hold
   MENU still leaves it;
@@ -55,7 +66,8 @@ tools/configure --target=ipodnano2g --type=s && make && make install   # simulat
 tools/configure --target=ipodnano2g --type=d && make                   # database tool
 ```
 
-and Xvfb, xdotool, ffmpeg, Pillow and mutagen. Then:
+and Xvfb, xdotool, ffmpeg, Pillow, mutagen and libgpod (`libgpod-dev`, for
+`mkitdb.c`). Then:
 
 ```
 python3 make_testlib.py /tmp/lib

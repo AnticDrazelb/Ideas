@@ -30,6 +30,9 @@ copies the one that matches. You don't need to know which version you have.
 3. Eject the iPod, unplug it, and open **Shortcuts → ORBIT** (or **Plugins →
    Applications → orbit**).
 
+**Updating ORBIT:** download the new `orbit-installer.zip` and run it the same
+way. It replaces `orbit.rock` and leaves your shortcut, settings and music alone.
+
 If it says no build fits, your Rockbox is some other version. Either install
 Rockbox 4.0 with Rockbox Utility (the latest release) and run it again, or follow
 the full install below, which puts this repository's Rockbox on the iPod with
@@ -122,19 +125,24 @@ the installer's **Shortcuts → ORBIT** is the quickest way in.
 |---|---|
 | **Slide around the wheel** | scroll. Faster turns go further, and a letter shows while you fly through long lists |
 | **Centre button** | open, play |
-| **MENU** | back |
+| **MENU** | back. In Now Playing, back to where you were |
 | **Hold MENU for a second** | leave ORBIT for Rockbox's own menus. The music keeps playing |
-| **⏯** | play/pause |
-| **⏮** | previous song |
-| **⏭** | in Now Playing, the next song. Everywhere else it opens what's selected, like the centre button, which helps once that button has worn |
-| **Wheel on Now Playing** | volume. Press the centre button to scrub through the song instead |
+| **⏯** | play/pause. With nothing playing, it carries on from where the music stopped, even after the iPod was off |
+| **⏭** | opens what's selected, like the centre button (handy once that button has worn). In Now Playing: the next song; **hold** to fast-forward |
+| **⏮** | back, like MENU. In Now Playing: the previous song, or the start of this one after 3 seconds; **hold** to rewind |
+| **Wheel on Now Playing** | volume, in notches of 2 dB: 16 to a full turn, each with a click. A touch, a brush or a resting thumb changes nothing; it takes a deliberate turn |
+| **Centre button on Now Playing** | scrub: the wheel moves through the song, 3 seconds a notch (further when you turn fast). It jumps when you stop turning; if you don't turn, nothing changes. MENU cancels |
 | **Hold switch** | locks everything |
 
 The wheel clicks through the iPod's built-in clicker, as Apple's software does.
 Turn that off in ORBIT's **Settings → Wheel clicks**.
 
 ORBIT drives Rockbox's own player, so playback carries on outside ORBIT. Opening
-ORBIT again picks up whatever is playing.
+ORBIT again picks up whatever is playing. The top of the home screen is always
+**Now Playing** when there's something to go back to: the song playing or paused,
+or, after the music stopped or the iPod was switched off, the song it stopped on
+(select it and it carries on from that place, in the same queue). Starting a song
+or **Shuffle All** opens Now Playing straight away.
 
 ## Going back to Apple's software
 
@@ -151,21 +159,29 @@ ORBIT again picks up whatever is playing.
   daily build of 17 December 2026 (`406411b`),** each in Rockbox's own nano 2G
   simulator (real Rockbox firmware, built for the desktop). The daily build ran
   the development `orbit.rock` unchanged, as your iPod would. An automated run
-  of 46 checks passes on each (44 on 3.15, which can't start in a plugin):
+  of 62 checks passes on each (60 on 3.15, which can't start in a plugin):
   - the library read from Rockbox's database;
   - cover art stored every way there is, each compared pixel by pixel with the
-    original picture;
+    original picture, including artwork iTunes keeps in its own database;
   - playback: "3 of 8", next, previous (back, or restart after 3 seconds), pause,
-    volume, shuffle on and off mid-song, repeat, songs following on, the end of
-    an album, Shuffle All;
+    holding ⏭ and ⏮ to fast-forward and rewind, the volume a notch at a time,
+    shuffle on and off mid-song, repeat, songs following on, the end of an
+    album, Shuffle All;
+  - ⏭ opening and ⏮ going back outside Now Playing;
   - leaving ORBIT with music playing and coming back to the same place;
+  - switching off and on again: the home screen offers the song that was
+    playing, and the card or ⏯ carries on from the same place;
   - ORBIT as the start screen, opening at power-on while Rockbox is still
     loading its database;
   - opening ORBIT before Rockbox has a music database, or while its database
     isn't ready;
   - a 2,400-song library, under the iPod's real memory budget.
 
-  The tests are in [`rockbox/test/`](rockbox/test/). The installer was tested
+  The wheel itself (finger positions, which the simulator can't produce) is
+  tested on ORBIT's core: jitter, brushes, a resting thumb and the wobble of a
+  button press leave the volume alone, and a turn moves it a notch per
+  sixteenth of a turn. The tests are in [`rockbox/test/`](rockbox/test/) and
+  [`tools/coretest.js`](tools/coretest.js). The installer was tested
   against iPod folders made from each version's real plugins, on macOS-style and
   Windows paths.
 - **On a real iPod,** ORBIT starts and draws as it does in the simulator. Still
@@ -175,18 +191,21 @@ ORBIT again picks up whatever is playing.
   - How long the library takes to load on the iPod's flash.
 - **Library size:** about 1,900 songs (1,800 on Rockbox 3.15). A full 4 GB nano
   holds around 1,000. Past that ORBIT shows the first part and says so.
-- **Cover art:** `cover.jpg`, `folder.jpg` or a `.bmp` in the album's folder, or a
-  picture embedded in the songs: MP3 (ID3 v2.2 to v2.4, including the
-  "unsynchronised" kind older Rockbox can't read), FLAC, AAC/M4A, Ogg Vorbis and
-  Opus. ORBIT reads embedded pictures itself when Rockbox can't, so all three
-  versions show the same covers.
-  - **iTunes-only artwork isn't shown.** Art that iTunes added to its own
-    database, rather than into the song files, lives where Rockbox doesn't look.
-    If a cover is missing, embed it in the files, or put a `cover.jpg` in the
-    album's folder.
-  - PNG covers aren't drawn (Rockbox has no PNG decoder for plugins); if a song
-    has a JPEG too, ORBIT uses that. Progressive JPEGs draw on the development
-    build only.
+- **Cover art,** first found wins:
+  1. **The artwork iTunes put on the iPod,** for songs synced with iTunes or
+     Finder (in `iPod_Control/`). iTunes keeps those pictures in its own
+     database rather than in the songs; ORBIT reads them from there, so albums
+     look as they did in Apple's software, whatever format the original was.
+  2. `cover.jpg`, `folder.jpg` or a `.bmp` in the album's folder.
+  3. A picture embedded in the songs: MP3 (ID3 v2.2 to v2.4, including the
+     "unsynchronised" kind older Rockbox can't read), FLAC, AAC/M4A (including
+     the Exif JPEGs Rockbox refuses), Ogg Vorbis and Opus. ORBIT reads embedded
+     pictures itself when Rockbox can't, so all three versions show the same
+     covers.
+  - Otherwise ORBIT draws its placeholder. PNG covers in song files can't be
+    drawn (Rockbox has no PNG decoder for plugins); if the song has a JPEG too,
+    ORBIT uses that, and iTunes' own copy (1.) works for any format.
+    Progressive JPEGs draw on the development build only.
   - Covers are cached in `/.rockbox/orbit/` after the first look. If you change
     one, delete that folder and ORBIT reads them afresh.
 - **Shuffle and repeat are Rockbox's own settings,** so they're the same inside

@@ -19,6 +19,9 @@
 extern uint16_t fb[];
 
 #define MS(t) ((uint32_t)(t) * (1000 / HZ))
+#ifndef CLAMP
+#define CLAMP(v, lo, hi) ((v) < (lo) ? (lo) : (v) > (hi) ? (hi) : (v))
+#endif
 
 /* the core's tables are sized by these too (see orbit.make) */
 #ifndef ORBIT_MAX_TRACKS
@@ -269,7 +272,7 @@ static void path_done(void) { if (path_open) rb->tagcache_search_finish(&path_tc
  * Rockbox and the original order, rebuilds the playlist when shuffle is
  * toggled (resuming mid-song), and saves both so they outlive the plugin. */
 
-static int shuffle_on, vol_pct = 50;
+static int shuffle_on;
 static char cur_path[MAX_PATH];
 static int cur_track = -1;
 static long resolved_at = -1;
@@ -288,33 +291,181 @@ static void queue_save(void);
 
 int player_pos(void);
 
-/* Which library track is Rockbox playing? Asked once per frame at most, and
- * only searched for when the file changes, which also covers playback that
- * was started outside ORBIT. */
+/* A song, as Now Playing shows it: from the library when it's in it, else
+ * from the file's own tags, so anything Rockbox plays can be shown (files
+ * the database hasn't caught up with, or played from Rockbox's file
+ * browser). */
+struct song { char title[128], artist[128], album[128]; int track, album_id; uint32_t len; };
+static struct song now_song, res_song;
+
+static int match_track(const struct mp3entry *id3)
+{
+    if (id3->tagcache_idx > 0)
+        for (int t = 0; t < ntrk; t++) if (trk[t].idx == id3->tagcache_idx - 1) return t;
+    if (id3->title)
+        for (int t = 0; t < ntrk; t++)
+            if (!rb->strcmp(str + trk[t].title, id3->title) &&
+                (!id3->album || !rb->strcmp(str + alb[trk[t].album].title, id3->album)))
+                return t;
+    return -1;
+}
+
+static void song_set(struct song *sg, const struct mp3entry *id3, const char *path, int t)
+{
+    sg->track = t;
+    if (t >= 0) {
+        sg->album_id = trk[t].album;
+        rb->strlcpy(sg->title, str + trk[t].title, sizeof sg->title);
+        rb->strlcpy(sg->album, str + alb[sg->album_id].title, sizeof sg->album);
+        rb->strlcpy(sg->artist, str + art_name[alb[sg->album_id].artist], sizeof sg->artist);
+        sg->len = trk[t].ms;
+        return;
+    }
+    const char *base = path ? rb->strrchr(path, '/') : NULL;
+    if (id3 && id3->title && *id3->title) rb->strlcpy(sg->title, id3->title, sizeof sg->title);
+    else {
+        rb->strlcpy(sg->title, base ? base + 1 : path ? path : "", sizeof sg->title);
+        char *dot = rb->strrchr(sg->title, '.');
+        if (dot && dot != sg->title) *dot = 0;
+    }
+    const char *ar = id3 && id3->albumartist && *id3->albumartist ? id3->albumartist
+                   : id3 && id3->artist && *id3->artist ? id3->artist : "Unknown Artist";
+    rb->strlcpy(sg->artist, ar, sizeof sg->artist);
+    rb->strlcpy(sg->album, id3 && id3->album && *id3->album ? id3->album : "Unknown Album", sizeof sg->album);
+    sg->album_id = -1;                    /* its album may still be in the library */
+    for (int al = 0; al < nalb; al++)
+        if (!rb->strcmp(str + alb[al].title, sg->album) && !rb->strcmp(str + art_name[alb[al].artist], sg->artist)) {
+            sg->album_id = al; break;
+        }
+    sg->len = id3 ? id3->length : 0;
+}
+
+#if !OLD_API
+/* Where the playing song is in the queue. While a skip is under way Rockbox
+ * already reports the song it's skipping to, but its playlist hasn't moved
+ * yet: the index is a song or more behind (or ahead, going back). So look
+ * for the file around the index rather than trust it. */
+static int cur_pos = -1, cur_disp = -1;
+static int locate_pos(const struct mp3entry *id3)
+{
+    int n = rb->playlist_amount(), disp = rb->playlist_get_display_index();
+    cur_disp = disp;
+    if (n <= 0 || disp <= 0) return -1;
+    int first = rb->playlist_get_first_index(NULL);
+    struct playlist_track_info info;
+    for (int k = 0; k <= 4; k++)
+        for (int sg = 1; sg >= -1; sg -= 2) {
+            int d = disp - 1 + sg * k;
+            if ((!k && sg < 0) || d < 0 || d >= n) continue;
+            if (rb->playlist_get_track_info(NULL, (first + d) % n, &info) >= 0 &&
+                !rb->strcmp(info.filename, id3->path))
+                return d;
+        }
+    return disp - 1;
+}
+#endif
+
+/* Which song is Rockbox playing? Asked once per frame at most, and only
+ * looked up when the file changes, which also covers playback that was
+ * started outside ORBIT. */
 int player_track(void)
 {
     if (resolved_at == *rb->current_tick) return cur_track;
     resolved_at = *rb->current_tick;
     struct mp3entry *id3 = current();
     if (!id3) {
-        if (cur_track >= 0) TRACE("stopped");
-        cur_track = -1; cur_path[0] = 0;
+        if (cur_path[0]) TRACE("stopped");
+        cur_track = -1; cur_path[0] = 0; now_song.title[0] = 0;
         return -1;
     }
     if (!rb->strcmp(id3->path, cur_path)) return cur_track;
     rb->strlcpy(cur_path, id3->path, sizeof cur_path);
-    cur_track = -1;
-    if (id3->tagcache_idx > 0)
-        for (int t = 0; t < ntrk; t++) if (trk[t].idx == id3->tagcache_idx - 1) { cur_track = t; break; }
-    if (cur_track < 0 && id3->title)
-        for (int t = 0; t < ntrk && cur_track < 0; t++)
-            if (!rb->strcmp(str + trk[t].title, id3->title) &&
-                (!id3->album || !rb->strcmp(str + alb[trk[t].album].title, id3->album)))
-                cur_track = t;
+    if (!cur_path[0]) { cur_track = -1; now_song.title[0] = 0; return -1; }   /* still loading */
+    cur_track = match_track(id3);
+    song_set(&now_song, id3, id3->path, cur_track);
+#if !OLD_API
+    cur_pos = locate_pos(id3);
+#endif
     TRACE("now track=%d pos=%d count=%d title=%s", cur_track, player_pos(),
-          rb->playlist_amount(), cur_track >= 0 ? str + trk[cur_track].title : "?");
+          rb->playlist_amount(), now_song.title);
     return cur_track;
 }
+
+/* ------------------------------------------------- carrying on after a stop
+ * Rockbox remembers where the music stopped, even across a power-off, and
+ * its own Resume Playback picks it up: reload the playlist from its control
+ * file, then start it at the saved song and place. ORBIT does the same, and
+ * shows that song (paused) on its home screen until then. */
+static bool res_ok, res_loaded;          /* resumable; the playlist is loaded */
+static int res_index = -2;
+static uint32_t res_crc;
+
+static bool res_check(void)
+{
+    struct system_status *g = rb->global_status;
+    if (g->resume_index < 0) { res_index = -2; return res_ok = false; }
+    if (g->resume_index == res_index && g->resume_crc32 == res_crc) return res_ok;
+    res_index = g->resume_index; res_crc = g->resume_crc32; res_ok = false;
+    if (!res_loaded && rb->playlist_resume() == -1) { TRACE("resume none"); return false; }
+    res_loaded = true;
+    static char path[MAX_PATH];
+    path[0] = 0;
+    int t = -1;
+#if OLD_API
+    /* 3.15 can't say which file a playlist entry is; ORBIT's own queue can */
+    if (q_owned && res_index < q_n) t = q_order[res_index];
+#else
+    struct playlist_track_info info;
+    if (rb->playlist_get_track_info(NULL, res_index, &info) >= 0)
+        rb->strlcpy(path, info.filename, sizeof path);
+#endif
+    if (t >= 0) song_set(&res_song, NULL, NULL, t);
+    else if (path[0]) {
+        static struct mp3entry id3;
+        int fd = rb->open(path, O_RDONLY);
+        bool meta = fd >= 0 && rb->get_metadata(&id3, fd, path);
+        if (fd >= 0) rb->close(fd);
+        song_set(&res_song, meta ? &id3 : NULL, path, meta ? match_track(&id3) : -1);
+    } else {
+        rb->strlcpy(res_song.title, "Resume", sizeof res_song.title);
+        rb->strlcpy(res_song.artist, "where the music stopped", sizeof res_song.artist);
+        res_song.album[0] = 0; res_song.album_id = -1; res_song.track = -1; res_song.len = 0;
+    }
+    res_ok = true;
+    TRACE("resumable index=%d elapsed=%lu title=%s", res_index,
+          (unsigned long)g->resume_elapsed, res_song.title);
+    return true;
+}
+
+int player_state(void)
+{
+    int s = rb->audio_status();
+    if (s & AUDIO_STATUS_PLAY) { res_loaded = false; return (s & AUDIO_STATUS_PAUSE) ? PS_PAUSED : PS_PLAYING; }
+    return res_check() ? PS_RESUME : PS_NONE;
+}
+
+int player_resume(void)
+{
+    if (current() || !res_check()) return 0;
+    struct system_status *g = rb->global_status;
+    if (!res_loaded && rb->playlist_resume() == -1) return 0;
+    rb->playlist_resume_track(g->resume_index, g->resume_crc32, g->resume_elapsed, g->resume_offset);
+    res_loaded = false;
+    cur_path[0] = 0; resolved_at = -1;
+    TRACE("resume index=%d elapsed=%lu", g->resume_index, (unsigned long)g->resume_elapsed);
+    return 1;
+}
+
+static const struct song *song_now(void)
+{
+    if (player_state() == PS_RESUME) return &res_song;
+    player_track();
+    return &now_song;
+}
+const char *player_title(void)      { return song_now()->title; }
+const char *player_artist(void)     { return song_now()->artist; }
+const char *player_album_name(void) { return song_now()->album; }
+int player_album(void)              { const struct song *sg = song_now(); return sg->title[0] ? sg->album_id : -1; }
 
 int player_playing(void) { int s = rb->audio_status(); return (s & AUDIO_STATUS_PLAY) && !(s & AUDIO_STATUS_PAUSE); }
 int player_count(void)   { return rb->playlist_amount(); }
@@ -329,12 +480,22 @@ int player_pos(void)
     for (int i = 0; i < q_n; i++) if (q_order[i] == t) return i;
     return -1;
 #else
-    return rb->playlist_get_display_index() - 1;
+    player_track();
+    if (rb->playlist_get_display_index() != cur_disp) cur_pos = locate_pos(current());
+    return cur_pos;
 #endif
 }
 
-uint32_t player_elapsed(void) { struct mp3entry *i = current(); return i ? i->elapsed : 0; }
-uint32_t player_length(void)  { struct mp3entry *i = current(); return i ? i->length : 0; }
+uint32_t player_elapsed(void)
+{
+    struct mp3entry *i = current();
+    return i ? i->elapsed : player_state() == PS_RESUME ? rb->global_status->resume_elapsed : 0;
+}
+uint32_t player_length(void)
+{
+    struct mp3entry *i = current();
+    return i ? i->length : player_state() == PS_RESUME ? res_song.len : 0;
+}
 void player_seek(uint32_t ms) { if (current()) { rb->audio_ff_rewind(ms); TRACE("seek ms=%lu", (unsigned long)ms); } }
 void player_tick(void) {}
 int  player_shuffle(void) { return shuffle_on; }
@@ -387,17 +548,26 @@ static void vol_range(int *lo, int *hi)
     if (lim > *lo && lim < *hi) *hi = lim;
 }
 
-int player_volume(void) { return vol_pct; }
-void player_set_volume(int pct)
+/* Rockbox's own volume, read fresh each time so a change made elsewhere
+ * shows; the bar is the share of the range up to your volume limit */
+int player_volume(void)
 {
-    vol_pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
     int lo, hi;
     vol_range(&lo, &hi);
-    int v = lo + (hi - lo) * vol_pct / 100;
+    return hi > lo ? CLAMP((VOLUME - lo) * 100 / (hi - lo), 0, 100) : 0;
+}
+
+/* A notch of the wheel is 1/40 of the range: 2 dB on the nano 2G */
+void player_volume_step(int notches)
+{
+    int lo, hi;
+    vol_range(&lo, &hi);
+    int step = MAX(1, (hi - lo) / 40), v = CLAMP(VOLUME + notches * step, lo, hi);
+    if (v == VOLUME) return;
     VOLUME = v;
     rb->sound_set(SOUND_VOLUME, v);
     rb->settings_save();               /* as Rockbox does on every volume step */
-    TRACE("volume pct=%d db=%d", vol_pct, v);
+    TRACE("volume pct=%d db=%d", player_volume(), v);
 }
 
 void player_toggle(void)
@@ -1050,34 +1220,421 @@ static bool ogg_extract(int fd)
     return false;
 }
 
-/* Leaves the first JPEG cover inside the file at path in UNWRAP_FILE. */
-static bool extract_cover(const char *path)
+/* MP4 (.m4a, .m4b, .mp4): covers are 'data' atoms in moov/udta/meta/ilst/covr.
+ * Rockbox only takes one whose JPEG opens with a JFIF header (FF D8 FF E0),
+ * so a JPEG that opens with Exif (as phones and many web images do), or with
+ * no header block at all, comes up empty, as does a PNG listed before the
+ * JPEG. The picture sits in the file as plain bytes: ORBIT finds the first
+ * JPEG and decodes it where it is. */
+static uint32_t be32(const unsigned char *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+
+/* the body of the first atom called name in [at, end), or -1 */
+static long mp4_atom(int fd, long at, long end, const char *name, long *size)
+{
+    while (at + 8 <= end) {
+        unsigned char h[16];
+        rb->lseek(fd, at, SEEK_SET);
+        if (rb->read(fd, h, 8) != 8) return -1;
+        long len = be32(h), hdr = 8;
+        if (len == 1) {                                      /* 64-bit size */
+            if (rb->read(fd, h + 8, 8) != 8 || be32(h + 8)) return -1;
+            len = be32(h + 12); hdr = 16;
+        } else if (len == 0) len = end - at;                 /* to the end */
+        if (len < hdr || len > end - at) return -1;
+        if (!rb->memcmp(h + 4, name, 4)) { *size = len - hdr; return at + hdr; }
+        at += len;
+    }
+    return -1;
+}
+
+static bool mp4_cover(int fd, long *pos)
+{
+    long end = rb->lseek(fd, 0, SEEK_END), n, moov, ilst = -1;
+    if ((moov = mp4_atom(fd, 0, end, "moov", &n)) < 0) return false;
+    long moov_end = moov + n, a, an;
+    /* iTunes puts meta in udta; a few taggers put it straight in moov.
+     * meta is a "full" atom: 4 bytes of version and flags first. */
+    if ((a = mp4_atom(fd, moov, moov_end, "udta", &an)) >= 0 &&
+        (a = mp4_atom(fd, a, a + an, "meta", &an)) >= 0)
+        ilst = mp4_atom(fd, a + 4, a + an, "ilst", &n);
+    if (ilst < 0 && (a = mp4_atom(fd, moov, moov_end, "meta", &an)) >= 0)
+        ilst = mp4_atom(fd, a + 4, a + an, "ilst", &n);
+    if (ilst < 0 || (a = mp4_atom(fd, ilst, ilst + n, "covr", &an)) < 0) return false;
+    /* each picture: a 'data' atom of type (4 bytes), locale (4), then the bytes */
+    for (long at = a, cend = a + an, dn; (at = mp4_atom(fd, at, cend, "data", &dn)) >= 0; at += dn) {
+        unsigned char m[10];
+        if (dn < 10 || rb->read(fd, m, 10) != 10) return false;
+        if (m[8] == 0xff && m[9] == 0xd8) { *pos = at + 8; return true; }
+    }
+    return false;
+}
+
+/* The first JPEG cover inside the file at path: either copied to
+ * UNWRAP_FILE (returns 1) or, where it's stored plainly, at *pos in the
+ * file itself (returns 2). 0: none. */
+static int extract_cover(const char *path, long *pos)
 {
     int fd = rb->open(path, O_RDONLY);
-    if (fd < 0) return false;
-    unsigned char m[4];
-    bool ok = false;
-    if (rb->read(fd, m, 4) == 4) {
+    if (fd < 0) return 0;
+    unsigned char m[8];
+    int got = 0;
+    if (rb->read(fd, m, 8) == 8) {
         rb->lseek(fd, 0, SEEK_SET);
-        if (!rb->memcmp(m, "ID3", 3)) ok = id3_extract(fd);
-        else if (!rb->memcmp(m, "fLaC", 4)) ok = flac_extract(fd);
-        else if (!rb->memcmp(m, "OggS", 4)) ok = ogg_extract(fd);
+        if (!rb->memcmp(m, "ID3", 3)) got = id3_extract(fd);
+        else if (!rb->memcmp(m, "fLaC", 4)) got = flac_extract(fd);
+        else if (!rb->memcmp(m, "OggS", 4)) got = ogg_extract(fd);
+        else if (!rb->memcmp(m + 4, "ftyp", 4)) got = mp4_cover(fd, pos) ? 2 : 0;
     }
     rb->close(fd);
-    return ok;
+    return got;
+}
+
+/* --------------------------------------------- the iPod's own copies
+ * When iTunes (or the Finder) syncs an iPod it also gives it small copies of
+ * every cover, made for its screen: 100x100 pixels on the nano 2G, already
+ * in the LCD's own RGB565, in iPod_Control/Artwork. They're there for songs
+ * whose files hold no cover at all (covers iTunes fetched itself, or that
+ * were added to its library rather than the file) and for ones Rockbox can't
+ * decode (PNG; progressive JPEG before 2025). The iTunes database says which
+ * song each belongs to: ORBIT reads it once at the start and, for each album,
+ * remembers where its picture is. Albums are matched by name and artist, the
+ * way ORBIT groups them, or failing that (iTunes' names differ from the
+ * tags) by the path of one of their songs. */
+#define ITDB_DIR  "/iPod_Control"
+#define ITDB_FILE ITDB_DIR "/iTunes/iTunesDB"
+#define ARTDB_FILE ITDB_DIR "/Artwork/ArtworkDB"
+
+struct ipa {
+    uint32_t key;                     /* the album's name and artist, hashed */
+    uint32_t link, dbid_lo, dbid_hi;  /* its picture's id, and the song's */
+    uint32_t off;                     /* where the picture is in its file */
+    uint16_t fmt, fileno;             /* the file: F<fmt>_<fileno>.ithmb */
+    uint16_t side, w, h;              /* side x side stored; w x h of it is the picture */
+    int16_t  hpad, vpad;
+    uint8_t  linked, found;
+};
+static struct ipa *ipa;               /* per album, or NULL */
+static int ipa_pictures;
+
+/* Songs with artwork whose album wasn't found by name (iTunes' names for it
+ * differ from the file's tags): kept by path, to be matched when their
+ * album's cover is wanted, as the song's file is known then. */
+struct ipu { uint32_t path, link, dbid_lo, dbid_hi; };
+static struct ipu *ipu;
+static int n_ipu;
+
+/* a path, as the iTunesDB (":iPod_Control:Music:F00:X.mp3") or Rockbox
+ * ("/iPod_Control/Music/F00/X.mp3") has it, hashed; FAT ignores case */
+static uint32_t path_hash(const char *p)
+{
+    uint32_t h = 2166136261u;
+    for (; *p; p++) {
+        unsigned char c = *p == ':' ? '/' : (unsigned char)*p;
+        if (c >= 'A' && c <= 'Z') c += 32;
+        h = (h ^ c) * 16777619u;
+    }
+    return h;
+}
+
+static uint32_t rd_le(int n)
+{
+    uint32_t v = 0;
+    for (int i = 0; i < n; i++) { int c = rd_byte(); v |= (uint32_t)(c < 0 ? 0 : c) << (8 * i); }
+    return v;
+}
+static long rd_tell(void) { return R.fpos + R.pos; }
+static void rd_at(long pos)                 /* move to an offset in the file */
+{
+    long d = pos - rd_tell();
+    if (d >= 0) { R.left = BIG; rd_skip_raw(d); }
+    else rd_open(R.fd, pos, BIG);
+}
+static bool rd_tag(const char *t)
+{
+    for (int i = 0; i < 4; i++) if (rd_byte() != (unsigned char)t[i]) return false;
+    return true;
+}
+
+/* a string record (mhod) of the iTunes database, as UTF-8 */
+static void itdb_string(long at, char *out, int max)
+{
+    rd_at(at + 24);
+    uint32_t enc = rd_le(4), len = rd_le(4);
+    rd_at(at + 40);
+    static unsigned char raw[512];
+    if (len > sizeof raw) len = sizeof raw;
+    for (uint32_t i = 0; i < len; i++) { int c = rd_byte(); raw[i] = c < 0 ? 0 : c; }
+    if (enc == 2) {                                          /* UTF-8 */
+        int n = MIN((int)len, max - 1);
+        rb->memcpy(out, raw, n); out[n] = 0;
+    } else {                                                 /* UTF-16LE */
+        int units = MIN((int)len / 2, (max - 1) / 3);
+        *rb->utf16LEdecode(raw, (unsigned char *)out, units) = 0;
+    }
+}
+
+/* The ArtworkDB: find the pictures of the songs in list (by the picture id
+ * the song gave, or the song's own id). Returns how many it found. */
+static int artdb_match(struct ipa *list, int n)
+{
+    int fd = rb->open(ARTDB_FILE, O_RDONLY), found = 0;
+    if (fd >= 0) {
+        rd_open(fd, 0, BIG);
+        if (rd_tag("mhfd")) {
+            uint32_t hl = rd_le(4); rd_skip(12); uint32_t nch = rd_le(4);
+            long pos = hl;
+            for (uint32_t c = 0; c < nch; c++) {
+                rd_at(pos);
+                if (!rd_tag("mhsd")) break;
+                uint32_t shl = rd_le(4), stotal = rd_le(4), index = rd_le(2);
+                if (index == 1) {
+                    rd_at(pos + shl);
+                    if (!rd_tag("mhli")) break;
+                    uint32_t lhl = rd_le(4), nimg = rd_le(4);
+                    long p = pos + shl + lhl;
+                    for (uint32_t i = 0; i < nimg; i++) {
+                        rd_at(p);
+                        if (!rd_tag("mhii")) break;
+                        uint32_t ihl = rd_le(4), itotal = rd_le(4), nkids = rd_le(4);
+                        uint32_t id = rd_le(4), slo = rd_le(4), shi = rd_le(4);
+                        bool any = false;
+                        for (int al = 0; al < n && !any; al++)
+                            any = list[al].linked && ((list[al].link && list[al].link == id) ||
+                                  (!list[al].link && list[al].dbid_lo == slo && list[al].dbid_hi == shi));
+                        long q = p + ihl;
+                        for (uint32_t k = 0; any && k < nkids; k++) {
+                            rd_at(q);
+                            if (!rd_tag("mhod")) break;
+                            uint32_t mhl = rd_le(4), mtotal = rd_le(4), mtype = rd_le(2);
+                            if (mtype == 2) {                            /* a thumbnail */
+                                long ni = q + mhl;
+                                rd_at(ni);
+                                if (!rd_tag("mhni")) break;
+                                uint32_t nhl = rd_le(4); rd_skip(8);
+                                uint32_t fmt = rd_le(4), off = rd_le(4), size = rd_le(4);
+                                int16_t vpad = (int16_t)rd_le(2), hpad = (int16_t)rd_le(2);
+                                uint16_t h = rd_le(2), w = rd_le(2);
+                                /* its file's name, ":F1027_1.ithmb", from the string record */
+                                rd_at(ni + nhl);
+                                char name[40] = { 0 };
+                                if (rd_tag("mhod")) {
+                                    rd_at(ni + nhl + 24);
+                                    uint32_t len = rd_le(4), enc = rd_byte();
+                                    rd_at(ni + nhl + 36);
+                                    for (uint32_t j = 0, o = 0; j < len && o < sizeof name - 1; j++) {
+                                        int ch = rd_byte();
+                                        if (enc == 2 && (j & 1)) continue;   /* UTF-16LE: ASCII here */
+                                        name[o++] = ch < 0 ? 0 : ch;
+                                    }
+                                }
+                                const char *f = rb->strrchr(name, 'F');
+                                unsigned ffmt = 0, fno = 0;
+                                if (f) { f++; while (*f >= '0' && *f <= '9') ffmt = ffmt * 10 + *f++ - '0';
+                                         if (*f == '_') { f++; while (*f >= '0' && *f <= '9') fno = fno * 10 + *f++ - '0'; } }
+                                unsigned side = 0;
+                                while ((side + 1) * (side + 1) * 2 <= size) side++;
+                                bool usable = ffmt == fmt && side >= 16 && side * side * 2 == size;
+                                /* the smallest picture at least as big as ORBIT draws, else the biggest */
+                                for (int al = 0; usable && al < n; al++) {
+                                    struct ipa *a = &list[al];
+                                    if (!a->linked || !((a->link && a->link == id) ||
+                                        (!a->link && a->dbid_lo == slo && a->dbid_hi == shi))) continue;
+                                    bool better = !a->found || (a->side < ART ? side > a->side
+                                                                              : side >= ART && side < a->side);
+                                    if (!better) continue;
+                                    if (!a->found) found++;
+                                    a->found = 1; a->fmt = fmt; a->fileno = fno; a->off = off;
+                                    a->side = side; a->w = w; a->h = h; a->hpad = hpad; a->vpad = vpad;
+                                }
+                            }
+                            if (mtotal < 12) break;
+                            q += mtotal;
+                        }
+                        if (itotal < ihl || !itotal) break;
+                        p += itotal;
+                    }
+                }
+                if (!stotal) break;
+                pos += stotal;
+            }
+        }
+        rb->close(fd);
+    }
+    return found;
+}
+
+static void ipod_scan(void)
+{
+    ipa = NULL; ipa_pictures = 0; ipu = NULL; n_ipu = 0;
+    if (!nalb) return;
+    int fd = rb->open(ITDB_FILE, O_RDONLY);
+    if (fd < 0) return;
+    /* room for the table: what the library left of the string space */
+    size_t need = nalb * sizeof *ipa, used = (str_used + 3) & ~3u;
+    if (used + need > str_max) { rb->close(fd); TRACE("ipod art no room"); return; }
+    ipa = (struct ipa *)(str + used);
+    str_used = used + need;
+    rb->memset(ipa, 0, need);
+    for (int al = 0; al < nalb; al++)
+        ipa[al].key = fnv(str + alb[al].title, fnv(str + art_name[alb[al].artist], 2166136261u));
+
+    /* 1. the songs: mhbd > mhsd (type 1) > mhlt > mhit > mhod */
+    static char album[256], artist[256], aartist[256], fpath[256];
+    int linked = 0;
+    ipu = (struct ipu *)(str + str_used);
+    rd_open(fd, 0, BIG);
+    if (rd_tag("mhbd")) {
+        uint32_t hl = rd_le(4); rd_skip(12); uint32_t nch = rd_le(4);
+        long pos = hl;
+        for (uint32_t c = 0; c < nch; c++) {
+            rd_at(pos);
+            if (!rd_tag("mhsd")) break;
+            uint32_t shl = rd_le(4), stotal = rd_le(4), type = rd_le(4);
+            if (type == 1) {
+                rd_at(pos + shl);
+                if (!rd_tag("mhlt")) break;
+                uint32_t lhl = rd_le(4), ntr = rd_le(4);
+                long p = pos + shl + lhl;
+                for (uint32_t i = 0; i < ntr; i++) {
+                    rd_at(p);
+                    if (!rd_tag("mhit")) break;
+                    uint32_t thl = rd_le(4), ttotal = rd_le(4), nmhod = rd_le(4);
+                    rd_at(p + 112);
+                    uint32_t lo = rd_le(4), hi = rd_le(4);
+                    rd_at(p + 124); int count = rd_le(2);
+                    rd_at(p + 164); int has = rd_byte();
+                    uint32_t link = 0;
+                    if (thl >= 0x184) { rd_at(p + 352); link = rd_le(4); }
+                    if (count > 0 || has == 1 || link) {
+                        album[0] = artist[0] = aartist[0] = 0;
+                        long q = p + thl, at_path = -1;
+                        for (uint32_t k = 0; k < nmhod && q < p + (long)ttotal; k++) {
+                            rd_at(q);
+                            if (!rd_tag("mhod")) break;
+                            rd_le(4); uint32_t mtotal = rd_le(4), mtype = rd_le(4);
+                            if (mtype == 3) itdb_string(q, album, sizeof album);
+                            else if (mtype == 4) itdb_string(q, artist, sizeof artist);
+                            else if (mtype == 22) itdb_string(q, aartist, sizeof aartist);
+                            else if (mtype == 2) at_path = q;
+                            if (mtotal < 12) break;
+                            q += mtotal;
+                        }
+                        const char *ar = *aartist ? aartist : *artist ? artist : "Unknown Artist";
+                        uint32_t key = fnv(*album ? album : "Unknown Album", fnv(ar, 2166136261u));
+                        bool known = false;
+                        for (int al = 0; al < nalb && !known; al++)
+                            if (ipa[al].key == key) {
+                                known = true;
+                                if (ipa[al].linked) break;
+                                ipa[al] = (struct ipa){ .key = key, .link = link, .dbid_lo = lo,
+                                                        .dbid_hi = hi, .linked = 1 };
+                                linked++;
+                            }
+                        if (!known && at_path >= 0 && str_used + sizeof *ipu <= str_max) {
+                            itdb_string(at_path, fpath, sizeof fpath);
+                            ipu[n_ipu++] = (struct ipu){ path_hash(fpath), link, lo, hi };
+                            str_used += sizeof *ipu;
+                        }
+                    }
+                    if (ttotal < thl || !ttotal) break;
+                    p += ttotal;
+                }
+            }
+            if (!stotal) break;
+            pos += stotal;
+        }
+    }
+    rb->close(fd);
+
+    ipa_pictures = linked ? artdb_match(ipa, nalb) : 0;
+    TRACE("ipod art albums=%d pictures=%d by_path=%d", linked, ipa_pictures, n_ipu);
+}
+
+/* An album's picture from iPod_Control/Artwork, fitted into ART x ART */
+static bool ipod_cover(int al, uint16_t *out, int *ow, int *oh)
+{
+    if (!ipa || al >= nalb || !ipa[al].found) return false;
+    struct ipa *a = &ipa[al];
+    size_t bytes = (size_t)a->side * a->side * 2;
+    if (bytes > decode_size) return false;
+    static char name[64];
+    rb->snprintf(name, sizeof name, ITDB_DIR "/Artwork/F%u_%u.ithmb", a->fmt, a->fileno);
+    int fd = rb->open(name, O_RDONLY);
+    if (fd < 0) return false;
+    bool ok = rb->lseek(fd, a->off, SEEK_SET) == (off_t)a->off &&
+              rb->read(fd, decode_buf, bytes) == (ssize_t)bytes;
+    rb->close(fd);
+    if (!ok) return false;
+    /* the picture inside the stored square, as libgpod reads it: positive
+     * padding is a border, negative means the picture was cropped */
+    int x0 = MAX(a->hpad, 0), y0 = MAX(a->vpad, 0);
+    int cw = a->w - (a->hpad < 0 ? -a->hpad : a->hpad), ch = a->h - (a->vpad < 0 ? -a->vpad : a->vpad);
+    if (cw <= 0 || ch <= 0 || cw > a->side || ch > a->side) { x0 = y0 = 0; cw = ch = a->side; }
+    if (x0 + cw > a->side) cw = a->side - x0;
+    if (y0 + ch > a->side) ch = a->side - y0;
+    /* fit, keeping its shape, centred on black; each pixel the average of
+     * the ones it covers (stored little-endian RGB565, as the LCD wants) */
+    const unsigned char *px = decode_buf;
+    int dw = cw >= ch ? ART : MAX(1, ART * cw / ch), dh = ch >= cw ? ART : MAX(1, ART * ch / cw);
+    int ox = (ART - dw) / 2, oy = (ART - dh) / 2;
+    for (int i = 0; i < ART * ART; i++) out[i] = 0;
+    for (int y = 0; y < dh; y++) {
+        int sy0 = y0 + y * ch / dh, sy1 = MAX(sy0 + 1, y0 + (y + 1) * ch / dh);
+        for (int x = 0; x < dw; x++) {
+            int sx0 = x0 + x * cw / dw, sx1 = MAX(sx0 + 1, x0 + (x + 1) * cw / dw);
+            unsigned r = 0, g = 0, b = 0, n = 0;
+            for (int sy = sy0; sy < sy1; sy++)
+                for (int sx = sx0; sx < sx1; sx++) {
+                    const unsigned char *s = px + (sy * a->side + sx) * 2;
+                    unsigned v = s[0] | s[1] << 8;
+                    r += v >> 11; g += (v >> 5) & 63; b += v & 31; n++;
+                }
+            out[(y + oy) * ART + x + ox] = (uint16_t)((r / n) << 11 | (g / n) << 5 | (b / n));
+        }
+    }
+    *ow = dw; *oh = dh;
+    return true;
 }
 
 /* Decode a cover to ART x ART (centred if it isn't square). */
+/* An album iTunes knows by other names than the file's tags give: one of
+ * its songs' files finds its picture. Looked for once, when the cover is
+ * first wanted (then it's cached like any other). */
+static bool ipod_cover_by_path(int al, const char *path, uint16_t *out, int *ow, int *oh)
+{
+    if (!ipa || !n_ipu || al >= nalb || ipa[al].linked) return false;
+    if (rb->strncasecmp(path, ITDB_DIR "/", sizeof ITDB_DIR)) return false;
+    uint32_t h = path_hash(path);
+    for (int i = 0; i < n_ipu; i++)
+        if (ipu[i].path == h) {
+            struct ipa t = { .key = ipa[al].key, .link = ipu[i].link, .dbid_lo = ipu[i].dbid_lo,
+                             .dbid_hi = ipu[i].dbid_hi, .linked = 1 };
+            if (!artdb_match(&t, 1)) return false;
+            ipa[al] = t;
+            return ipod_cover(al, out, ow, oh);
+        }
+    return false;
+}
+
 static bool decode_cover(int al, uint16_t *out)
 {
     static struct mp3entry id3;
     static char path[MAX_PATH], img[MAX_PATH + 16];
+    int iw, ih;
+    if (ipod_cover(al, out, &iw, &ih)) {           /* ready-made, and the quickest */
+        TRACE("art album=%d src=ipod size=%dx%d", al, iw, ih);
+        return true;
+    }
     if (alb[al].first < 0 || !track_path(alb[al].first, path, sizeof path)) {
         path_done();
         TRACE("art album=%d src=nopath size=0x0", al);
         return false;
     }
     path_done();
+    if (ipod_cover_by_path(al, path, out, &iw, &ih)) {
+        TRACE("art album=%d src=ipod size=%dx%d", al, iw, ih);
+        return true;
+    }
     /* an open file: 3.15 can't open one by name here */
     int mfd = rb->open(path, O_RDONLY);
     bool meta = mfd >= 0 && rb->get_metadata(&id3, mfd, path);
@@ -1121,10 +1678,21 @@ static bool decode_cover(int al, uint16_t *out)
         }
     }
     /* otherwise dig it out of the tag ourselves */
-    if (r <= 0 && extract_cover(path)) {
+    long at = 0;
+    int ex = r <= 0 ? extract_cover(path, &at) : 0;
+    if (ex) {
         bm = (struct bitmap){ .width = ART, .height = ART, .format = FORMAT_NATIVE, .data = decode_buf };
-        r = rb->read_jpeg_file(UNWRAP_FILE, &bm, decode_size, fmt, NULL);
-        rb->remove(UNWRAP_FILE);
+        if (ex == 1) {
+            r = rb->read_jpeg_file(UNWRAP_FILE, &bm, decode_size, fmt, NULL);
+            rb->remove(UNWRAP_FILE);
+        } else {
+            int fd = rb->open(path, O_RDONLY);
+            if (fd >= 0) {
+                rb->lseek(fd, at, SEEK_SET);
+                r = rb->read_jpeg_fd(fd, &bm, decode_size, fmt, NULL);
+                rb->close(fd);
+            }
+        }
         how = r > 0 ? "extracted" : "undecodable";
     }
     TRACE("art album=%d src=%s size=%dx%d", al, how, r > 0 ? bm.width : 0, r > 0 ? bm.height : 0);
@@ -1289,20 +1857,23 @@ enum plugin_status plugin_start(const void *parameter)
     else if (!ready)
         rb->splash(HZ * 4, "No music database yet. Hold MENU to leave, then Settings > "
                            "General Settings > Database > Initialize Now");
-    else
+    else {
         build_library();
+        ipod_scan();
+    }
     TRACE("lib tracks=%d albums=%d artists=%d truncated=%d", ntrk, nalb, nart, lib_truncated);
+    /* stopped, with somewhere to carry on from: load that playlist now, as
+     * Rockbox's Resume Playback would (3.15 can then match its saved queue) */
+    if (ready && !(rb->audio_status() & AUDIO_STATUS_PLAY) && rb->global_status->resume_index >= 0)
+        res_loaded = rb->playlist_resume() != -1;
 #if OLD_API
     queue_load();
 #endif
+    if (ready) player_state();
 
-    int lo, hi;
-    vol_range(&lo, &hi);
-    vol_pct = hi > lo ? (VOLUME - lo) * 100 / (hi - lo) : 50;
-    vol_pct = vol_pct < 0 ? 0 : vol_pct > 100 ? 100 : vol_pct;
     shuffle_on = rb->global_settings->playlist_shuffle;
     rb->srand(*rb->current_tick);
-    TRACE("settings shuffle=%d repeat=%d volume=%d", shuffle_on, player_repeat(), vol_pct);
+    TRACE("settings shuffle=%d repeat=%d volume=%d", shuffle_on, player_repeat(), player_volume());
 
     wheel_events(false);
     rb->lcd_set_viewport(NULL);
