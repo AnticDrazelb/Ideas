@@ -181,7 +181,7 @@ measured on hardware.
     lists, and all songs with accelerated scrolling and a fast-scroll letter
   - Now Playing (blurred backdrop, volume in notches, scrubbing, hold ⏮ ⏭ to
     rewind and fast-forward), always one press from home
-  - settings (shuffle, repeat, EQ, the clicker speaker, accent colour, wheel
+  - settings (shuffle, repeat, EQ, Gramophone mode, accent colour, wheel
     clicks, reduce motion, open at power-on, remove duplicates), hold, and toasts
   - options on hold ⏯: Play Next and Add to Up Next (in iPhone order: Play Next
     goes first, Up Next after everything queued), Add to Playlist, the Up Next

@@ -209,7 +209,7 @@ every line kept.
 Deleting a song takes it out of your playlists too. Remove duplicates points
 them at the copy it keeps.
 
-### Sound: EQ and the clicker speaker
+### Sound: EQ and Gramophone mode
 
 **Settings → EQ** sets Rockbox's own 10-band equaliser to one of 19 presets,
 with its curve drawn above the list:
@@ -231,13 +231,16 @@ its next start, and says so. **Off** turns the EQ off. If you'd set Rockbox's
 EQ by hand, ORBIT shows it as **Custom** and leaves it alone until you pick
 something.
 
-**Settings → Speaker** plays the music through the iPod's clicker, the little
-speaker that makes the wheel's clicks. It's tinny and quiet, as you'd expect
-from something that size, but it's music without headphones. **No
-headphones** plays on the clicker only while nothing's plugged in; **Always**
-plays on it whatever's plugged in; **Off** never. It follows the volume, stops
-when the music stops, and only plays while ORBIT is open. The wheel's clicks
-still sound over it.
+**Settings → Gramophone mode** plays the music through the iPod's clicker, the
+little speaker that makes the wheel's clicks. It sounds like a gramophone, as
+you'd expect from something that size, but it's music without headphones. To
+make it as loud as the clicker allows, ORBIT takes out the bass it can't play
+and keeps the music filling the clicker's whole swing, quiet passages
+included; above about 40% volume it's squeezed harder (louder, rougher).
+**Auto** plays on the clicker only while nothing's plugged in; **On** plays on
+it whatever's plugged in; **Off** never. It follows the volume, stops when the
+music stops, and only plays while ORBIT is open. The wheel's clicks still
+sound over it.
 
 ### Deleting songs
 
@@ -329,7 +332,7 @@ or **Shuffle All** opens Now Playing straight away.
   - EQ: picking a preset sets Rockbox's own equaliser exactly, and it's still
     set after switching off and on (Rockbox's EQ code itself is checked
     separately against each preset's curve);
-  - the clicker speaker's modes, and the music reaching it at its rate;
+  - Gramophone mode's settings, and the music reaching the clicker at its rate;
   - Switch Off, then ORBIT opening by itself at power-on with the song to
     carry on, coming back by itself after USB, and Rockbox's menu again once
     the setting is off;
@@ -345,12 +348,10 @@ or **Shuffle All** opens Now Playing straight away.
 - **On a real iPod,** ORBIT runs with its owner's library, covers and playback.
   Still to measure there: real frame times, and how long the library takes to
   load on the iPod's flash.
-- **Not yet tried on an iPod:** the clicker speaker and ORBIT's start-up
-  builds of Rockbox. The speaker drives the clicker's timer the way Rockbox's
-  own clicker driver does, but the simulator has no clicker, so its tests only
-  show the music reaching it at the right rate. If it misbehaves, set
-  **Speaker** to Off. If a start-up build doesn't start, see *Straight from the
-  Apple logo into ORBIT* above to put Rockbox's own back.
+- **Gramophone mode** has played on a real iPod; 0.4.1 makes it louder.
+  **Not yet tried on an iPod:** ORBIT's start-up builds of Rockbox. If one
+  doesn't start, see *Straight from the Apple logo into ORBIT* above to put
+  Rockbox's own back.
 - **Long lists:** an album shows its first 128 songs and an artist their first
   128 albums; Play Next and Add to Up Next take up to 512 songs at once.
   Playlists and the Up Next list show every song in them.

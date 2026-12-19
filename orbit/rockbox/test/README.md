@@ -19,7 +19,7 @@ then checks two things:
 | `installer-test.sh` | the installers (`dist/orbit-installer`), on made-up iPods in a temporary folder: which build each Rockbox gets, the shortcut, and the start-up screen swap, its backup and undo, and when it isn't offered. `sh installer-test.sh` for `install-orbit.sh`, `sh installer-test.sh ps` for the PowerShell one (25 checks each) |
 | `eqcheck/` | builds Rockbox's own fixed-point EQ filter code (`lib/rbcodec/dsp/dsp_filter.c`) for this computer, works out what each preset really does from 20 Hz to 20 kHz, and compares it with the curve `tools/eqfit.py` designed: `sh eqcheck/run.sh ROCKBOX_SOURCE` |
 
-## What it checks (COUNTS)
+## What it checks (118 checks per version, 114 on 3.15)
 
 - the library: song, album and artist counts from the database;
 - iTunes' artwork database: every synced album with artwork is found and
@@ -88,15 +88,15 @@ then checks two things:
   equaliser's ten bands and precut exactly as `src/eqpresets.h` says, and
   turns it on (heard at once on 4.0 and later; 3.15 says "Heard from the next
   start");
-- the clicker speaker (the simulator has no clicker, and its headphones are
-  always in): No headphones doesn't play, Always does, mixed down to 14.7 kHz,
+- Gramophone mode (the simulator has no clicker, and its headphones are
+  always in): Auto doesn't play, On does, mixed down to 14.7 kHz,
   with as many samples as that rate makes for the music that played while it
   was on (within 15%; without a sound card the simulator's audio runs slower
   than the clock, so it's measured by the song's position), the wheel's click
   mixed in; Off stops it; it stops when the music's paused;
 - 4.0 and later: Open at power-on, Switch Off (the simulator shuts down),
   ORBIT opening by itself at power-on with the song to carry on, the EQ and
-  speaker settings kept, coming back by itself after USB, and Rockbox's menu
+  Gramophone mode settings kept, coming back by itself after USB, and Rockbox's menu
   again once it's off; 3.15: no such setting, Switch Off, the settings kept,
   and ORBIT giving way to USB;
 - a database Rockbox never gets ready (its header spoiled, which Rockbox

@@ -420,7 +420,7 @@ const BTN = { MENU: 1, PLAY: 2, PREV: 4, NEXT: 8, SELECT: 16, HOLD: 32 };
     p3(BTN.MENU); r3(500);
 
     // the clicker speaker
-    go('Speaker'); p3(BTN.NEXT); r3(300);
+    go('Gramophone mode'); p3(BTN.NEXT); r3(300);
     check('Speaker: on without headphones', Z.sim_speaker() === 1, `${Z.sim_speaker()}`);
     p3(BTN.NEXT); r3(300);
     check('always', Z.sim_speaker() === 2, `${Z.sim_speaker()}`);

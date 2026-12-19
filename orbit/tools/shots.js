@@ -66,7 +66,7 @@ fs.mkdirSync(out, { recursive: true });
   await home(); await open('Settings'); await shot('16-settings');
   await open('EQ'); await go('Like Beats'); await shot('17-eq');
   await key('Enter'); await wait(600); await key('Escape'); await wait(700);
-  await go('Speaker'); await shot('18-settings-eq-speaker');
+  await go('Gramophone mode'); await shot('18-settings-eq-speaker');
   await home(); await open('Playlists'); await shot('19-playlists');
   await open('New Playlist…'); await shot('20-new-playlist');
   // typing a name: the ring is Done, then these, and says where it is by number

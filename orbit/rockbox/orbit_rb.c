@@ -995,7 +995,10 @@ static void queue_load(void)
  * timer C, the timer Rockbox lends to plugins. The music comes from the
  * mixer's buffer hook (each block of Rockbox's output as it starts to play),
  * averaged down to mono at a third of its rate into a ring that timer C
- * empties. Loudness follows the volume. Tinny, as you'd expect.
+ * empties. On the way the bass the clicker can't play is taken out, and the
+ * music is squeezed to the clicker's full swing whatever its level (quiet
+ * passages brought up, peaks clipped as the volume goes up): the clicker
+ * is quiet, so it needs all of it. Gramophone mode, as it sounds.
  *
  * Only while ORBIT is open, and only while music plays. */
 #define SPK_RING   2048                 /* ~140 ms: three of Rockbox's 46 ms blocks */
@@ -1009,7 +1012,8 @@ static volatile unsigned spk_w, spk_r;  /* written by the hook, read by the time
 static volatile bool spk_primed;        /* half full before playing (again) */
 static volatile int spk_click;          /* a key click, mixed in: samples left */
 static int spk_div = 3, spk_n, spk_acc; /* frames per sample; the sample being summed */
-static volatile int spk_k;              /* the volume, as a scale (see spk_buffer) */
+static volatile int spk_target;         /* how far the music's peaks swing the pulse width */
+static int spk_xp, spk_hp, spk_env = 1 << 14;   /* the bass filter, and the music's level */
 static unsigned spk_freq, spk_rate;     /* the mixer's rate, and the clicker's */
 static bool spk_timer;                  /* timer C is ours */
 static volatile bool spk_lost;          /* ... and someone else took it */
@@ -1021,21 +1025,27 @@ static long spk_away = -HZ;             /* when Rockbox last took the clicker ba
 static void spk_buffer(const void *start, size_t size)
 {
     const int16_t *x = start;
-    int frames = size / 4, n = spk_n, acc = spk_acc, div = spk_div, k = spk_k, made = 0;
+    int frames = size / 4, n = spk_n, acc = spk_acc, div = spk_div, made = 0;
+    int xp = spk_xp, hp = spk_hp, env = spk_env;
+    /* this block's gain: the music's recent peaks (env, in acc's units) to
+     * spk_target, in 1/65536ths (the floor: quieter than -36 dB is hiss, not music) */
+    int floor = 1024 * div, g = (spk_target << 16) / (env > floor ? env : floor);
     unsigned w = spk_w;
     for (int i = 0; i < frames; i++, x += 2) {
-        acc += x[0] + x[1];
+        acc += x[0] + x[1];                      /* 2*div samples: up to 65536*div */
         if (++n < div) continue;
-        /* acc is 2*div samples: v = their mean * gain * SPK_MID / 32768, and
-         * k = gain * 2^20 / (256 * div), the gain up to 2 at full volume
-         * (the peaks clip: the clicker's quiet) */
-        int v = (acc * k) >> 20;
+        hp = acc - xp + ((hp * 27) >> 5);        /* the bass out: one pole, ~370 Hz */
+        xp = acc;
+        int a = hp < 0 ? -hp : hp;               /* the level: peaks, let go over ~0.3 s */
+        env = a > env ? a : env - (env >> 12);
+        int v = ((hp >> 4) * g) >> 12;
         v = v > SPK_MID - 4 ? SPK_MID - 4 : v < 4 - SPK_MID ? 4 - SPK_MID : v;
         if (w - spk_r < SPK_RING) spk_ring[w++ % SPK_RING] = (uint16_t)(SPK_MID + v);
         acc = 0; n = 0; made++;
     }
     spk_fed += made;
     spk_w = w; spk_n = n; spk_acc = acc;
+    spk_xp = xp; spk_hp = hp; spk_env = env;
 }
 
 #if PLUGIN_API_VERSION >= 287
@@ -1093,8 +1103,10 @@ static void spk_measure(bool start)
 
 static void spk_volume(void)
 {
-    int pct = player_volume();                   /* gain (pct/100)^2 * 2 */
-    spk_k = 8192 * pct * pct / 10000 / spk_div;
+    /* the peaks reach the clicker's full swing at 40% volume, and are
+     * clipped further above it: 2.5 times over at 100% */
+    int pct = player_volume();
+    spk_target = SPK_MID * pct / 40;
 }
 
 static void spk_stop(void)
@@ -1117,6 +1129,7 @@ static bool spk_start(void)
     spk_div = MAX(1, (int)(spk_freq + 8000) / 16000);   /* 44.1 kHz: 3, 14.7 kHz on the clicker */
     spk_rate = spk_freq / spk_div;
     spk_w = spk_r = 0; spk_n = spk_acc = 0; spk_primed = false; spk_click = 0; spk_fed = 0; spk_lost = false;
+    spk_xp = spk_hp = 0; spk_env = 1 << 14;
     spk_volume();
 #ifndef SIMULATOR
     /* timer D: PWM, PCLK/2 (24 MHz), no interrupts (Rockbox's beeper counts

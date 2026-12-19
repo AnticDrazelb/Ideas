@@ -1367,9 +1367,9 @@ def run(simdir, dbtool, lib, out, big=None):
         sim.key(MENU, gap=0.6)                          # Now Playing away
         sim.back_home()
         sim.open("Settings")
-        sim.select_row("Speaker", up_first=True)
+        sim.select_row("Gramophone mode", up_first=True)
         steps = []
-        for _ in range(3):                              # No headphones, Always, Off
+        for _ in range(3):                              # Auto, On, Off
             n = sim.mark()
             sim.key(SELECT, gap=0.2)
             m = sim.wait(r"^speaker mode=(\d)", n, 3)
@@ -1390,17 +1390,17 @@ def run(simdir, dbtool, lib, out, big=None):
             if off else (0, 1, 1)
         clicked = sim.wait(r"^click speaker$", steps[1][3], 0)   # (while it was on)
         rate = steps[1][2]
-        rep.check("Speaker: No headphones (not while they're in), Always (the music, mixed down to "
+        rep.check("Gramophone mode (the clicker as a speaker): Auto (not while headphones are in), On (the music, mixed down to "
                   "14.7 kHz: %.0f%% of the samples for the %.1f s of music played in %.1f s), then Off"
                   % (100.0 * fed / ((rate or 1) * played), played, secs),
-                  [x[:3] for x in steps] == [("1", "Clicker plays without headphones", None),
-                                             ("2", "Music plays on the clicker", 14700),
-                                             ("0", "Clicker speaker off", None)]
+                  [x[:3] for x in steps] == [("1", "Gramophone when headphones are out", None),
+                                             ("2", "Gramophone mode on", 14700),
+                                             ("0", "Gramophone mode off", None)]
                   and fed and played > 1.5 and 0.85 < fed / (rate * played) < 1.15 and clicked,
                   "%s / %s" % ([x[:3] for x in steps], off and off.group(0)))
-        sim.key(SELECT, gap=0.8)                        # No headphones
+        sim.key(SELECT, gap=0.8)                        # Auto
         n = sim.mark()
-        sim.key(SELECT, gap=0.8)                        # Always: on again
+        sim.key(SELECT, gap=0.8)                        # On: on again
         again = sim.wait(r"^speaker on=1", n, 3)
         sim.back_home()
         sim.select_row("Now Playing", up_first=True)
@@ -1433,7 +1433,7 @@ def run(simdir, dbtool, lib, out, big=None):
             rep.check("switched on again, ORBIT opens by itself, ready to carry on with the song",
                       st and r and r.group(3) == "Wire" and w and w[0] == "Orbit" and w[2] == "Now Playing",
                       "%s / %s" % (r and r.group(0), w))
-            rep.check("and the EQ is still Like Beats (Rockbox saved it), the speaker still on Always",
+            rep.check("and the EQ is still Like Beats (Rockbox saved it), Gramophone mode still On",
                       eqn and eqn.groups() == ("1", "2"), eqn and eqn.group(0))
             sim.lcd("19-opened-at-power-on")
             n = sim.mark()
@@ -1463,7 +1463,7 @@ def run(simdir, dbtool, lib, out, big=None):
             eqn = sim.wait(r"^eq now=(-?\d+) speaker=(\d)", n, 1)
             rep.check("switched on again, ORBIT is ready to carry on with the song",
                       r and r.group(3) == "Wire", r and r.group(0))
-            rep.check("and the EQ is still Like Beats (Rockbox saved it, and now plays it), the speaker on Always",
+            rep.check("and the EQ is still Like Beats (Rockbox saved it, and now plays it), Gramophone mode On",
                       eqn and eqn.groups() == ("1", "2"), eqn and eqn.group(0))
             n = sim.mark()
             sim.key("u", gap=2.5)

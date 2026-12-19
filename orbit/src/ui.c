@@ -199,9 +199,9 @@ static int32_t album_accent(int al)
 static const uint32_t presets[] = { 0, RGB(58, 122, 255), RGB(255, 74, 120), RGB(92, 196, 70), RGB(240, 150, 40), RGB(140, 96, 255) };
 static const char *preset_names[] = { "Dynamic", "Ocean", "Rose", "Lime", "Amber", "Violet" };
 static const char *repeat_names[] = { "Off", "All", "One" };
-static const char *setting_names[] = { "Shuffle", "Repeat", "EQ", "Speaker", "Accent", "Wheel clicks",
+static const char *setting_names[] = { "Shuffle", "Repeat", "EQ", "Gramophone mode", "Accent", "Wheel clicks",
                                        "Reduce motion", "Open at power-on", "Remove duplicates" };
-static const char *speaker_names[] = { "Off", "No headphones", "Always" };
+static const char *speaker_names[] = { "Off", "Auto", "On" };
 static const char *opt_names[] = { "Play Next", "Add to Up Next", "Add to Playlist…", "Shuffle",
                                    "Up Next", "Go to Album", "Go to Artist", "Remove from Playlist",
                                    "Remove from Up Next", "Clear Up Next", "Rename…", "Delete Song…",
@@ -715,8 +715,8 @@ static void settings_activate(view_t *v)
     case S_SPEAKER: {
         int want = (S.speaker + 1) % 3, got = plat_speaker(want);
         if (got >= 0) S.speaker = got;
-        toast(I_VOLUME, got != want ? "Couldn't change that" : got == SPK_AUTO ? "Clicker plays without headphones"
-                       : got == SPK_ALWAYS ? "Music plays on the clicker" : "Clicker speaker off");
+        toast(I_VOLUME, got != want ? "Couldn't change that" : got == SPK_AUTO ? "Gramophone when headphones are out"
+                       : got == SPK_ALWAYS ? "Gramophone mode on" : "Gramophone mode off");
         break;
     }
     case S_ACCENT:  S.accent_mode = (S.accent_mode + 1) % 6; plat_save_prefs(orbit_prefs()); break;
@@ -1295,7 +1295,7 @@ static void draw_row(view_t *v, int i, int y, int h, int t)
     }
     case V_ABOUT: {
         static const char *labels[] = { "Version", "Device", "SoC", "CPU", "Display", "Songs", "Albums", "Typeface" };
-        static const char *vals[] = { "0.4", "iPod nano 2G", "Samsung S5L8701", "ARM940T · 192 MHz",
+        static const char *vals[] = { "0.4.1", "iPod nano 2G", "Samsung S5L8701", "ARM940T · 192 MHz",
                                       "176×132 · 147 dpi", 0, 0, "Inter" };
         text(&f_body, 14, y + 15, labels[i], c1, 256);
         const char *val = vals[i];
