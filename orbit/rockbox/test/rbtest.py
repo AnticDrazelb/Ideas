@@ -23,7 +23,7 @@ import json, os, re, shutil, struct, subprocess, sys, time
 
 from PIL import Image
 
-DISPLAY = ":99"
+DISPLAY = os.environ.get("ORBIT_TEST_DISPLAY", ":99")    # (one per simulator run at once)
 CONFIG = """# written by ORBIT's tests
 start in screen: root
 root menu order: shortcuts, files, database, wps, settings, playlists, plugins, system_menu
