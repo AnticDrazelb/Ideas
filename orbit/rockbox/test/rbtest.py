@@ -1388,7 +1388,7 @@ def run(simdir, dbtool, lib, out, big=None):
         off = sim.wait(r"^speaker on=0 fed=(\d+) ticks=(\d+) played=(\d+)", n, 3)
         fed, secs, played = (int(off.group(1)), int(off.group(2)) / 100.0, int(off.group(3)) / 1000.0) \
             if off else (0, 1, 1)
-        clicked = sim.wait(r"^click speaker$", n, 0)
+        clicked = sim.wait(r"^click speaker$", steps[1][3], 0)   # (while it was on)
         rate = steps[1][2]
         rep.check("Speaker: No headphones (not while they're in), Always (the music, mixed down to "
                   "14.7 kHz: %.0f%% of the samples for the %.1f s of music played in %.1f s), then Off"
