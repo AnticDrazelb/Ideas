@@ -1376,7 +1376,10 @@ def run(simdir, dbtool, lib, out, big=None):
             t = sim.wait(r"^toast (.*)$", n, 2)
             on = sim.wait(r"^speaker on=1 rate=(\d+)", n, 1.5)
             if on:
-                time.sleep(4)
+                time.sleep(2)
+                sim.key(sim.down_key, gap=0.5)          # a wheel click, mixed into the music
+                sim.key(sim.up_key, gap=0.5)
+                time.sleep(1)
             steps.append((m and m.group(1), t and t.group(1), on and int(on.group(1)), n))
         n = steps[2][3]
         # It says how long it was on (Rockbox's ticks are 1/100 s), and how much
