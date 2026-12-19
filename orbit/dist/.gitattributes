@@ -7,3 +7,4 @@ orbit-installer/*.bat      text eol=crlf
 orbit-installer/*.txt      text eol=crlf
 *.rock  binary
 *.zip   binary
+*.ipod  binary

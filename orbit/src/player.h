@@ -40,4 +40,11 @@ const char *player_title(void);
 const char *player_artist(void);
 const char *player_album_name(void);
 int      player_album(void);            /* its album in the library, for the cover; or -1 */
+
+/* Up Next: the songs still to come after the one playing, in order */
+int      player_upnext_count(void);     /* -1: it can't be known (a queue started outside ORBIT, on Rockbox 3.15) */
+int      player_upnext(int i, const char **name);  /* the library's song; or -1, and *name says what it is */
+void     player_upnext_play(int i);     /* skip ahead to it */
+int      player_upnext_remove(int i);   /* 0, or -1 if it couldn't */
+int      player_upnext_clear(void);
 #endif

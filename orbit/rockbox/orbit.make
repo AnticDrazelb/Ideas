@@ -20,8 +20,8 @@ OTHER_SRC += $(ORBIT_SRC)
 # Device sizing: 64 px covers, no second backdrop for crossfades, a small
 # half-size cover cache, room for a 4000-song library, and drawing straight
 # into Rockbox's frame buffer. The drawing code is built for speed; the
-# Rockbox side (library, files, the iTunes database), for size, which leaves
-# more of the plugin buffer for songs.
+# screens' logic (ui.c) and the Rockbox side (library, files, the iTunes
+# database), for size, which leaves more of the plugin buffer for songs.
 ORBITFLAGS = $(filter-out -O%,$(PLUGINFLAGS)) -O2 \
 	-DORBIT_DEVICE -DART=64 -DORBIT_LOWMEM -DORBIT_HALF_CACHE=8 \
 	-DORBIT_MAX_TRACKS=4000 -DORBIT_MAX_ALBUMS=1024 -DORBIT_FB_POINTER
@@ -29,6 +29,10 @@ ORBITFLAGS = $(filter-out -O%,$(PLUGINFLAGS)) -O2 \
 $(ORBITBUILDDIR)/orbit.rock: $(ORBIT_OBJ)
 
 $(ORBITBUILDDIR)/orbit_rb.o: $(ORBITSRCDIR)/orbit_rb.c $(ORBITSRCDIR)/orbit.make
+	$(SILENT)mkdir -p $(dir $@)
+	$(call PRINTS,CC $(subst $(ROOTDIR)/,,$<))$(CC) $(ORBITFLAGS) -Os -c $< -o $@
+
+$(ORBITBUILDDIR)/ui.o: $(ORBITSRCDIR)/ui.c $(ORBITSRCDIR)/orbit.make
 	$(SILENT)mkdir -p $(dir $@)
 	$(call PRINTS,CC $(subst $(ROOTDIR)/,,$<))$(CC) $(ORBITFLAGS) -Os -c $< -o $@
 

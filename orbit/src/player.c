@@ -158,3 +158,43 @@ const char *player_title(void)      { return player_track() >= 0 ? lib_track(pla
 int player_album(void)              { return player_track() >= 0 ? lib_track_album(player_track()) : -1; }
 const char *player_album_name(void) { return player_album() >= 0 ? lib_album(player_album()) : ""; }
 const char *player_artist(void)     { return player_album() >= 0 ? lib_artist(lib_album_artist(player_album())) : ""; }
+
+/* Up Next: what follows the playing song in the order it'll play */
+int player_upnext_count(void) { return qpos >= 0 ? qn - qpos - 1 : 0; }
+
+int player_upnext(int i, const char **name)
+{
+    if (name) *name = "";
+    return i >= 0 && i < player_upnext_count() ? queue[order[qpos + 1 + i]] : -1;
+}
+
+void player_upnext_play(int i)
+{
+    if (i >= 0 && i < player_upnext_count()) start(qpos + 1 + i);
+}
+
+/* take the song at place p (in play order) out of the queue altogether */
+static void drop_at(int p)
+{
+    int k = order[p];
+    for (int i = p; i < qn - 1; i++) order[i] = order[i + 1];
+    for (int i = k; i < qn - 1; i++) queue[i] = queue[i + 1];
+    qn--;
+    for (int i = 0; i < qn; i++) if (order[i] > k) order[i]--;
+    if (ins_end > p) ins_end--;
+}
+
+int player_upnext_remove(int i)
+{
+    if (i < 0 || i >= player_upnext_count()) return -1;
+    drop_at(qpos + 1 + i);
+    return 0;
+}
+
+int player_upnext_clear(void)
+{
+    if (qpos < 0) return -1;
+    while (qn > qpos + 1) drop_at(qn - 1);
+    ins_end = -1;
+    return 0;
+}

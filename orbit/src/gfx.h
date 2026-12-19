@@ -37,6 +37,9 @@ void gfx_pop(void);
 void gfx_translate(int dx, int dy);
 void gfx_clip(int x, int y, int w, int h);
 void gfx_fade_x(int x0, int x1, int w);   /* soft edges for marquee text */
+/* where local row y lands: its pixels in the frame buffer (index by local
+ * x), and the part of it, x0..x1, that isn't clipped; 0 if none of it */
+uint16_t *gfx_row(int y, int *x0, int *x1);
 
 void fill(int x, int y, int w, int h, uint32_t c);
 void blend(int x, int y, int w, int h, uint32_t c, int a);     /* a 0..256 */

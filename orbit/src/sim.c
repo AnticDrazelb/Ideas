@@ -133,6 +133,7 @@ int lib_album_tracks(int al, int *out, int max)
 }
 
 void player_renumber(const int *map);                /* player.c, for the simulator */
+static void playlists_renumber(const int *map);
 
 /* Deleting songs here only forgets them (there are no files to delete) */
 int lib_delete(const int *ids, int n)
@@ -152,7 +153,134 @@ int lib_delete(const int *ids, int n)
     ntracks = k;
     relive();
     player_renumber(map);
+    playlists_renumber(map);
     return gone;
+}
+
+/* ---------------------------------------------------------------- playlists
+ * A few that came from "iTunes" (fixed), and your own, kept in memory. */
+#define MAXPL 24
+static struct { char name[32]; int own, n; int ids[MAXT]; } pls[MAXPL];
+static int npl;
+
+static int upper(int c) { return c >= 'a' && c <= 'z' ? c - 32 : c; }
+static int name_cmp(const char *a, const char *b)
+{
+    for (;; a++, b++) {
+        int p = upper((unsigned char)*a), q = upper((unsigned char)*b);
+        if (p != q || !p) return p - q;
+    }
+}
+
+/* by name; returns where playlist `p` went */
+static int pl_sort(int p)
+{
+    static char moving[32];
+    for (int i = 0; i < 32; i++) moving[i] = pls[p].name[i];
+    for (int i = 1; i < npl; i++)
+        for (int j = i; j > 0 && name_cmp(pls[j - 1].name, pls[j].name) > 0; j--) {
+            static __typeof__(pls[0]) t;
+            t = pls[j]; pls[j] = pls[j - 1]; pls[j - 1] = t;
+        }
+    for (int i = 0; i < npl; i++) if (!name_cmp(pls[i].name, moving)) return i;
+    return -1;
+}
+
+static int pl_named(const char *name)
+{
+    for (int i = 0; i < npl; i++) if (!name_cmp(pls[i].name, name)) return i;
+    return -1;
+}
+
+static void pl_set_name(int p, const char *name)
+{
+    int i = 0;
+    for (; name[i] && i < 31; i++) pls[p].name[i] = name[i];
+    pls[p].name[i] = 0;
+}
+
+int lib_playlists(void)           { return npl; }
+const char *lib_playlist(int p)   { return p >= 0 && p < npl ? pls[p].name : ""; }
+int lib_playlist_own(int p)       { return p >= 0 && p < npl && pls[p].own; }
+int lib_playlist_size(int p)      { return p >= 0 && p < npl ? pls[p].n : 0; }
+const int *lib_playlist_songs(int p, int *n) { *n = lib_playlist_size(p); return p >= 0 && p < npl ? pls[p].ids : 0; }
+
+int lib_playlist_new(const char *name)
+{
+    if (npl >= MAXPL) { orbit_hint("No room for more playlists"); return -1; }
+    if (pl_named(name) >= 0) { orbit_hint("There's one called that already"); return -1; }
+    pl_set_name(npl, name);
+    pls[npl].own = 1; pls[npl].n = 0;
+    npl++;
+    return pl_sort(npl - 1);
+}
+
+int lib_playlist_add(int p, const int *ids, int n)
+{
+    if (!lib_playlist_own(p)) return -1;
+    int got = 0;
+    for (int i = 0; i < n && pls[p].n < MAXT; i++) pls[p].ids[pls[p].n++] = ids[i], got++;
+    return got;
+}
+
+int lib_playlist_remove(int p, int i)
+{
+    if (!lib_playlist_own(p) || i < 0 || i >= pls[p].n) return -1;
+    for (int k = i; k < pls[p].n - 1; k++) pls[p].ids[k] = pls[p].ids[k + 1];
+    pls[p].n--;
+    return 0;
+}
+
+int lib_playlist_rename(int p, const char *name)
+{
+    if (!lib_playlist_own(p)) return -1;
+    int other = pl_named(name);
+    if (other >= 0 && other != p) { orbit_hint("There's one called that already"); return -1; }
+    pl_set_name(p, name);
+    return pl_sort(p);
+}
+
+int lib_playlist_delete(int p)
+{
+    if (!lib_playlist_own(p)) return -1;
+    for (int i = p; i < npl - 1; i++) pls[i] = pls[i + 1];
+    npl--;
+    return 0;
+}
+
+/* deleted songs leave every playlist (as iTunes' do on the iPod; yours
+ * simply skip them) */
+static void playlists_renumber(const int *map)
+{
+    for (int p = 0; p < npl; p++) {
+        int k = 0;
+        for (int i = 0; i < pls[p].n; i++) if (map[pls[p].ids[i]] >= 0) pls[p].ids[k++] = map[pls[p].ids[i]];
+        pls[p].n = k;
+    }
+}
+
+/* "iTunes'" playlists, as albums (catalogue order) and track numbers */
+static const struct { const char *name; int own; signed char songs[16][2]; } sample_pls[] = {
+    { "Road Trip", 0, { {0, 1}, {0, 3}, {11, 1}, {1, 5}, {11, 2}, {6, 2}, {0, 4}, {12, 1}, {3, 2}, {1, 6}, {-1, 0} } },
+    { "Late Night", 0, { {7, 3}, {10, 2}, {5, 5}, {4, 4}, {7, 5}, {1, 1}, {10, 5}, {7, 7}, {-1, 0} } },
+    { "Sunday Morning", 0, { {12, 2}, {8, 4}, {9, 5}, {12, 5}, {8, 2}, {10, 1}, {-1, 0} } },
+    { "Favourites", 1, { {5, 2}, {8, 1}, {2, 4}, {-1, 0} } },
+};
+
+static void make_playlists(void)
+{
+    npl = 0;
+    for (unsigned k = 0; k < sizeof sample_pls / sizeof *sample_pls; k++) {
+        pl_set_name(npl, sample_pls[k].name);
+        pls[npl].own = sample_pls[k].own; pls[npl].n = 0;
+        for (int i = 0; i < 16 && sample_pls[k].songs[i][0] >= 0; i++)
+            for (int t = 0; t < ntracks; t++)
+                if (track_cat[t] == sample_pls[k].songs[i][0] && track_no[t] == sample_pls[k].songs[i][1] && !track_copy[t]) {
+                    pls[npl].ids[pls[npl].n++] = t; break;
+                }
+        npl++;
+    }
+    pl_sort(0);
 }
 
 /* ---------------------------------------------------------------- cover art */
@@ -298,6 +426,12 @@ void plat_power_off(void)
 int plat_autostart(int on) { if (on >= 0) autostart = on; return autostart; }
 void plat_save_prefs(uint32_t p) { prefs = p; }
 
+/* the sound: remembered, nothing to hear */
+static int eq_preset, speaker = SPK_OFF;
+int plat_eq(int preset) { if (preset >= 0) eq_preset = preset; return eq_preset; }
+int plat_eq_live(void) { return 1; }
+int plat_speaker(int mode) { if (mode >= 0 && mode <= SPK_ALWAYS) speaker = mode; return speaker; }
+
 /* ---------------------------------------------------------------- exports */
 
 /* flags: 1 = with a few extra copies of songs, for Remove Duplicates */
@@ -319,6 +453,7 @@ EXPORT(sim_init_with) void sim_init_with(int flags)
         ntracks++;
     }
     relive();
+    make_playlists();
     paint_covers();
     orbit_init();
 }
@@ -357,3 +492,8 @@ EXPORT(sim_queue) int sim_queue(void) { return player_count(); }
 EXPORT(sim_pos) int sim_pos(void) { return player_pos(); }
 EXPORT(sim_autostart) int sim_autostart(void) { return autostart; }
 EXPORT(sim_prefs) uint32_t sim_prefs(void) { return prefs; }
+EXPORT(sim_eq) int sim_eq(void) { return eq_preset; }
+EXPORT(sim_speaker) int sim_speaker(void) { return speaker; }
+EXPORT(sim_playlists) int sim_playlists(void) { return npl; }
+EXPORT(sim_playlist_size) int sim_playlist_size(int p) { return lib_playlist_size(p); }
+EXPORT(sim_upnext) int sim_upnext(void) { return player_upnext_count(); }

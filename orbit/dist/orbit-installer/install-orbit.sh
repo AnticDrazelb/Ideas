@@ -3,16 +3,33 @@
 #
 #   sh install-orbit.sh              finds the iPod by itself
 #   sh install-orbit.sh /Volumes/IPOD
+#   sh install-orbit.sh --boot       also swap in ORBIT's start-up screen
+#   sh install-orbit.sh --no-boot    leave the start-up screen alone
+#   sh install-orbit.sh --undo-boot  put Rockbox's own start-up back
 #
 # Rockbox only runs plugins built for its exact version, so this reads the
 # version off the plugins already on your iPod and copies the ORBIT build
 # that matches. It changes nothing else, except (if you say yes) adding ORBIT
-# to Rockbox's Shortcuts menu.
+# to Rockbox's Shortcuts menu, and (if you say yes, and your Rockbox is one
+# ORBIT has a start-up build for) putting ORBIT's start-up screen in place of
+# the Rockbox logo.
 
 here=$(cd "$(dirname "$0")" && pwd)
 
 say()  { printf '%s\n' "$*"; }
 die()  { printf '\n%s\n' "$*" >&2; exit 1; }
+
+ipod=""
+boot=$ORBIT_BOOT                        # y, n or undo (set it to skip the question)
+for a in "$@"; do
+    case "$a" in
+    --boot)      boot=y ;;
+    --no-boot)   boot=n ;;
+    --undo-boot) boot=undo ;;
+    -*)          die "Unknown option $a. Use --boot, --no-boot or --undo-boot." ;;
+    *)           ipod=$a ;;
+    esac
+done
 
 # the 4 bytes after a .rock's "RocK" magic: target id, then plugin API version
 # (both little-endian 16-bit)
@@ -25,7 +42,6 @@ rock_header() {
 }
 
 # ------------------------------------------------------------------ the iPod
-ipod="$1"
 if [ -z "$ipod" ]; then
     found=""
     # where drives appear on macOS and Linux (ORBIT_VOLUMES overrides it)
@@ -48,6 +64,21 @@ its location:  sh install-orbit.sh /path/to/the/iPod"
 fi
 [ -d "$ipod/.rockbox/rocks" ] || die "There's no Rockbox on $ipod (no .rockbox/rocks folder)."
 say "iPod:     $ipod"
+
+# Rockbox's start-up file (what the iPod's Rockbox bootloader loads), and the
+# copy of the iPod's own one kept when ORBIT's is swapped in
+core="$ipod/.rockbox/rockbox.ipod"
+backup="$ipod/.rockbox/rockbox.ipod.orbit-backup"
+if [ "$boot" = undo ]; then
+    [ -f "$backup" ] || die "There's no .rockbox/rockbox.ipod.orbit-backup on the iPod, so there's
+nothing to put back: its start-up screen is Rockbox's own."
+    mv -f "$backup" "$core" || die "Couldn't put the backup back. Is the iPod read-only?"
+    sync
+    say "Start-up: Rockbox's own again (rockbox.ipod.orbit-backup put back)"
+    say ""
+    say "Done. Eject the iPod and unplug it."
+    exit 0
+fi
 
 # ------------------------------------------------------------------ its Rockbox
 info="$ipod/.rockbox/rockbox-info.txt"
@@ -114,6 +145,71 @@ else
     esac
 fi
 
+# ------------------------------------------------------------------ the start-up screen
+# ORBIT's build of Rockbox is the same source as the iPod's, with ORBIT's
+# picture in place of the Rockbox logo, so it only stands in for the exact
+# versions listed next to it.
+newcore="$(dirname "$build")/rockbox.ipod"
+boot_fits() {
+    [ -f "$newcore" ] && [ -n "$version" ] || return 1
+    while IFS= read -r p; do
+        p=$(printf '%s' "$p" | tr -d '\r')
+        case "$p" in ''|'#'*) continue ;; esac
+        case "$version" in $p) return 0 ;; esac
+    done < "$(dirname "$build")/boot-versions.txt"
+    return 1
+}
+# ORBIT's builds say so in their version ("4.0-orbit")
+is_orbit_core() { LC_ALL=C grep -a -q -e '-orbit' "$1" 2>/dev/null; }
+
+started=""
+if [ "$boot" = n ]; then
+    :
+elif ! boot_fits; then
+    say "Start-up: unchanged. ORBIT's start-up screen comes in builds of Rockbox"
+    say "          3.15, 4.0 and the December 2026 development build exactly; this"
+    say "          Rockbox is ${version:-an unknown version}. (orbit-rockbox-ipodnano2g.zip has it built in.)"
+elif cmp -s "$newcore" "$core"; then
+    say "Start-up: already ORBIT's"
+    started=y
+else
+    answer=$boot
+    if [ -z "$answer" ]; then
+        say ""
+        say "ORBIT can also show its own start-up screen in place of the Rockbox logo,"
+        say "by swapping in its build of Rockbox $version (the same Rockbox, with"
+        say "ORBIT's picture). The iPod's own start-up file is kept next to it, and"
+        say "sh install-orbit.sh --undo-boot puts it back."
+        printf 'Swap in ORBIT'"'"'s start-up screen? [Y/n] '
+        read answer </dev/tty 2>/dev/null || answer=n
+    fi
+    case "$answer" in
+    [Nn]*) say "Start-up: unchanged" ;;
+    *)  # the new file goes in under another name first and is checked, so the
+        # iPod never has half a start-up file
+        rm -f "$core.orbit-new"
+        cp "$newcore" "$core.orbit-new" && sync && cmp -s "$newcore" "$core.orbit-new" \
+            || { rm -f "$core.orbit-new"; die "Couldn't copy the start-up file to the iPod (ORBIT itself is installed)."; }
+        # keep the iPod's own (unless it's ORBIT's already and that's been kept)
+        if [ -f "$core" ] && ! { is_orbit_core "$core" && [ -f "$backup" ]; }; then
+            cp "$core" "$backup.tmp" && sync && cmp -s "$core" "$backup.tmp" && mv -f "$backup.tmp" "$backup" \
+                || { rm -f "$core.orbit-new" "$backup.tmp"; die "Couldn't keep a copy of the iPod's start-up file, so it's unchanged."; }
+        fi
+        mv -f "$core.orbit-new" "$core" || die "Couldn't swap the start-up file in. Run this again."
+        sync
+        cmp -s "$newcore" "$core" || die "The start-up file on the iPod doesn't match. Run this again."
+        say "Start-up: ORBIT's (Rockbox's own kept as .rockbox/rockbox.ipod.orbit-backup)"
+        started=y ;;
+    esac
+fi
+
 say ""
 say "Done. Eject the iPod, unplug it, and open ORBIT from Shortcuts, or from"
 say "Plugins > Applications > orbit. Hold MENU for a second to leave it."
+if [ -n "$started" ]; then
+    case "$version" in
+    3.15*) say "Rockbox 3.15 can't open ORBIT by itself when it starts: open it from Shortcuts." ;;
+    *)     say "To go straight from the Apple logo into ORBIT, turn on Settings > Open at"
+           say "power-on inside ORBIT (once)." ;;
+    esac
+fi

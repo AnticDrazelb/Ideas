@@ -20,8 +20,8 @@ ID3 tags are written by hand here, byte by byte, so the exact layout is
 known. The iTunes database and artwork are written with libgpod (mkitdb.c).
 Needs ffmpeg, Pillow, mutagen and libgpod's development files.
 
-    make_testlib.py OUTDIR      writes OUTDIR/Music, OUTDIR/iPod_Control and
-                                OUTDIR/expected.json
+    make_testlib.py OUTDIR      writes OUTDIR/Music, OUTDIR/iPod_Control,
+                                OUTDIR/Playlists and OUTDIR/expected.json
 """
 import base64, io, json, os, random, struct, subprocess, sys
 
@@ -103,6 +103,31 @@ DUPES = [("Harbourmaster", "Tide Table", "Music", "64k"),        # loose copy: g
 
 # On-The-Go playlists made on the iPod (iTunes reads them at the next sync)
 OTG = [["Barometer", "Mooring", "Prairie"], ["Front", "Barometer"]]
+
+# Playlists in Rockbox's playlist folder: one as Rockbox writes them (with a
+# byte-order mark and, as if from a PC, CRLF line ends; one song that isn't
+# there), and one a computer made, as .m3u: the iPod as a Mac mounts it, a
+# path relative to the folder, a Windows path, a file:// URL, and a song only
+# its #EXTINF line can find (no newline at the very end). (file, lines,
+# the songs ORBIT should list)
+PLAYLISTS = [
+    ("Late Night.m3u8",
+     ["/Music/Low Tide Choir/Night Ferry/01 Harbour Lights.mp3",
+      "/Music/Hollis & Pike/Field Notes/01 Hedgerow.mp3",
+      "/Music/Nobody/Nothing/01 Missing.mp3",
+      "/Music/Wren Halloway/Thaw/02 Icicle.flac"],
+     ["Harbour Lights", "Hedgerow", "Icicle"]),
+    ("Mac Mix.m3u",
+     ["#EXTM3U",
+      "#EXTINF:10,Mara Vey - Mirrors",
+      "/Volumes/IPOD/Music/Mara Vey/Glasshouse/01 Mirrors.mp3",
+      "../Music/Juno Pell/Afterglow/02 Neon.mp3",
+      "E:\\Music\\Orrin Vale\\Static Garden\\01 Fern.mp3",
+      "file:///Volumes/IPOD/Music/The%20Quiet%20Engines/Saltwater%20Radio/03%20Buoy.mp3",
+      "#EXTINF:12,Sable Fen - Root",
+      "C:\\Users\\someone\\Music\\Sable Fen\\Marrow\\Root.mp3"],
+     ["Mirrors", "Neon", "Fern", "Buoy", "Root"]),
+]
 
 
 def cover(title, artist, c0, c1, seed, size=300):
@@ -397,6 +422,16 @@ def main():
             b"mhpo" + struct.pack("<4I", 0x14, 4, len(idx), 0) + struct.pack("<%dI" % len(idx), *idx))
     expected["otg"] = OTG
     expected["road_trip"] = ROAD_TRIP
+    pd = os.path.join(root, "Playlists")
+    os.makedirs(pd, exist_ok=True)
+    expected["playlists"] = {}
+    for name, lines, songs in PLAYLISTS:
+        if name.endswith(".m3u8"):
+            data = b"\xef\xbb\xbf" + "\r\n".join(lines).encode() + b"\r\n"
+        else:
+            data = "\n".join(lines).encode()
+        open(os.path.join(pd, name), "wb").write(data)
+        expected["playlists"][name.rsplit(".", 1)[0]] = songs
     json.dump(expected, open(os.path.join(root, "expected.json"), "w"), indent=1)
     print("%d albums, %d tracks, %d artists" % (len(ALBUMS), expected["tracks"], expected["artists"]))
 

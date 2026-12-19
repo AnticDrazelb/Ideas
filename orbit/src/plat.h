@@ -20,4 +20,13 @@ void     plat_power_off(void);               /* switch the iPod off, keeping you
 int      plat_autostart(int on);             /* open ORBIT at power-on: 1/0 to set, -1 to ask;
                                                 returns whether it does, or -1 where it can't */
 void     plat_save_prefs(uint32_t prefs);    /* ORBIT's own settings, to keep (orbit_prefs()) */
+
+/* the sound */
+int      plat_eq(int preset);                /* Rockbox's equaliser: one of ORBIT's presets (1..EQ_PRESETS,
+                                                eqpresets.h) or off (0), or -1 to ask; returns which it
+                                                is, or -1 if it's been set some other way */
+int      plat_eq_live(void);                 /* 1: a change is heard at once; 0: from the next start */
+enum { SPK_OFF, SPK_AUTO, SPK_ALWAYS };      /* music on the clicker: never, without headphones, always */
+int      plat_speaker(int mode);             /* set, or -1 to ask; returns the mode, or -1 where there's
+                                                no clicker to play it on */
 #endif

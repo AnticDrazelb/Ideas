@@ -101,7 +101,9 @@ static void *take(size_t n)
 
 /* ------------------------------------------------------------------ library */
 
-struct trk { int32_t idx; uint32_t title; uint32_t ms; uint16_t album; uint16_t no; };
+/* a song: its title, its file (the path, hashed: see path_hash), its place
+ * in Rockbox's database, album, disc and track number, length in seconds */
+struct trk { uint32_t title, path; uint16_t idx, album, no, secs; };
 struct alb { uint32_t title; uint16_t artist; uint16_t year; int32_t first; };
 
 static struct trk *trk;  static int ntrk, maxtrk;
@@ -109,7 +111,10 @@ static struct alb *alb;  static int nalb, maxalb;
 static uint32_t *art_name; static int nart, maxart;      /* artist name offsets */
 static char *str; static uint32_t str_used, str_max;
 static int *qbuf;                                         /* scratch for building queues */
+static uint16_t *by_path;                                 /* tracks in order of trk[].path */
 static bool lib_truncated;
+
+static uint32_t path_hash(const char *p);
 
 static uint32_t intern(const char *s)
 {
@@ -148,7 +153,7 @@ static void dead_prune(void);
 
 /* Sort helpers: the UI lists artists and albums in id order, so ids are
  * assigned alphabetically once the whole library is read. */
-static int remap[ORBIT_MAX_ALBUMS];
+static unsigned char *scratch; static size_t scratch_size;   /* see "deleting" */
 
 static int cmpi(const char *a, const char *b) { return rb->strcasecmp(a, b); }
 
@@ -176,6 +181,8 @@ static void build_library(void)
         if (ntrk >= maxtrk || str_used + 3 * TAGCACHE_BUFSZ > str_max) { lib_truncated = true; break; }
         if (dead_skip(buf)) continue;
         int idx = tcs.idx_id;
+        if (idx < 0 || idx > 0xffff) { lib_truncated = true; break; }
+        uint32_t path = path_hash(buf);
         const char *base = rb->strrchr(buf, '/');
         rb->strlcpy(title, base ? base + 1 : buf, sizeof title);
         if (rb->tagcache_retrieve(&tcs, idx, tag_title, buf, sizeof buf) && !untagged(buf))
@@ -191,8 +198,10 @@ static void build_library(void)
         long len = rb->tagcache_get_numeric(&tcs, tag_length);
         int a = find_or_add_artist(artist);
         int al = find_or_add_album(album, a, year > 0 ? year : 0);
-        trk[ntrk] = (struct trk){ idx, intern(title), len > 0 ? (uint32_t)len : 0, (uint16_t)al,
-                                  (uint16_t)((disc > 1 ? disc * 100 : 0) + (no > 0 ? no : 0)) };
+        long secs = len > 0 ? (len + 500) / 1000 : 0;
+        trk[ntrk] = (struct trk){ intern(title), path, (uint16_t)idx, (uint16_t)al,
+                                  (uint16_t)((disc > 1 ? disc * 100 : 0) + (no > 0 ? no : 0)),
+                                  (uint16_t)MIN(secs, 0xffff) };
         ntrk++;
         if (*rb->current_tick - shown > HZ / 4) {
             rb->splashf(0, "Reading your library… %d", ntrk);
@@ -204,8 +213,9 @@ static void build_library(void)
 
     /* alphabetical ids for artists and albums */
     int *order = qbuf;
+    int *remap = (int *)scratch;                          /* free again by now */
+    uint32_t *tmp_name = (uint32_t *)(remap + MAX(maxart, maxalb));
     sort_ids(nart, cmp_artist, order);
-    static uint32_t tmp_name[MAX_ARTISTS];
     for (int i = 0; i < nart; i++) { tmp_name[i] = art_name[order[i]]; remap[order[i]] = i; }
     for (int i = 0; i < nart; i++) art_name[i] = tmp_name[i];
     for (int i = 0; i < nalb; i++) alb[i].artist = (uint16_t)remap[alb[i].artist];
@@ -220,6 +230,27 @@ static void build_library(void)
     }
 }
 
+/* Finding a song by its file: the tracks sorted by path hash, searched by
+ * halving. (Two paths could share a hash; it's one in a billion or so for
+ * a library this size, and the first match is taken.) */
+static void paths_index(void)
+{
+    for (int t = 0; t < ntrk; t++) by_path[t] = (uint16_t)t;
+    for (int gap = ntrk / 2; gap > 0; gap /= 2)
+        for (int i = gap; i < ntrk; i++)
+            for (int j = i - gap; j >= 0 && trk[by_path[j]].path > trk[by_path[j + gap]].path; j -= gap) {
+                uint16_t x = by_path[j]; by_path[j] = by_path[j + gap]; by_path[j + gap] = x;
+            }
+}
+
+static int track_of_hash(uint32_t h)
+{
+    int lo = 0, hi = ntrk;
+    while (lo < hi) { int m = (lo + hi) / 2; if (trk[by_path[m]].path < h) lo = m + 1; else hi = m; }
+    return lo < ntrk && trk[by_path[lo]].path == h ? by_path[lo] : -1;
+}
+static int track_of_path(const char *p) { return p && *p ? track_of_hash(path_hash(p)) : -1; }
+
 int lib_artists(void)          { return nart; }
 const char *lib_artist(int a)  { return a >= 0 && a < nart ? str + art_name[a] : "Unknown Artist"; }
 int lib_albums(void)           { return nalb; }
@@ -230,7 +261,7 @@ int lib_tracks(void)           { return ntrk; }
 const char *lib_track(int t)   { return t >= 0 && t < ntrk ? str + trk[t].title : ""; }
 int lib_track_album(int t)     { return t >= 0 && t < ntrk ? trk[t].album : -1; }
 int lib_track_no(int t)        { return t >= 0 && t < ntrk ? trk[t].no % 100 : 0; }
-uint32_t lib_track_ms(int t)   { return t >= 0 && t < ntrk ? trk[t].ms : 0; }
+uint32_t lib_track_ms(int t)   { return t >= 0 && t < ntrk ? trk[t].secs * 1000u : 0; }
 
 int lib_artist_albums(int a, int *out, int max)
 {
@@ -288,6 +319,7 @@ static void path_done(void) { if (path_open) rb->tagcache_search_finish(&path_tc
  * toggled (resuming mid-song), and saves both so they outlive the plugin. */
 
 static int shuffle_on;
+static unsigned uq_epoch;                 /* counts ORBIT's changes to the queue */
 static char cur_path[MAX_PATH];
 static int cur_track = -1;
 static long resolved_at = -1;
@@ -342,6 +374,8 @@ static struct song now_song, res_song;
 
 static int match_track(const struct mp3entry *id3)
 {
+    int byp = track_of_path(id3->path);
+    if (byp >= 0) return byp;
     if (id3->tagcache_idx > 0)
         for (int t = 0; t < ntrk; t++) if (trk[t].idx == id3->tagcache_idx - 1) return t;
     if (id3->title)
@@ -360,7 +394,7 @@ static void song_set(struct song *sg, const struct mp3entry *id3, const char *pa
         rb->strlcpy(sg->title, str + trk[t].title, sizeof sg->title);
         rb->strlcpy(sg->album, str + alb[sg->album_id].title, sizeof sg->album);
         rb->strlcpy(sg->artist, str + art_name[alb[sg->album_id].artist], sizeof sg->artist);
-        sg->len = trk[t].ms;
+        sg->len = trk[t].secs * 1000u;
         return;
     }
     const char *base = path ? rb->strrchr(path, '/') : NULL;
@@ -727,7 +761,7 @@ void player_play(const int *ids, int n, int first)
     rb->playlist_start(start, 0, 0);
     ins_last = -1;
 #endif
-    cur_path[0] = 0; resolved_at = -1;
+    cur_path[0] = 0; resolved_at = -1; uq_epoch++;
     TRACE("play n=%d first=%d start=%d shuffle=%d", n, first, start, shuffle_on);
 }
 
@@ -762,6 +796,7 @@ int player_insert(const int *ids, int n, int next)
     if (!current()) { player_play(ids, n, 0); return player_count(); }
     static char path[MAX_PATH];
     int in = 0;
+    uq_epoch++;
 #if OLD_API
     if (q_owned) {
         /* 3.15: ORBIT knows the order, so it says exactly where each goes,
@@ -827,6 +862,7 @@ void player_set_shuffle(int on)
     on = !!on;
     if (on == shuffle_on) return;
     shuffle_on = on;
+    uq_epoch++;
 #if OLD_API
     rb->global_settings->playlist_shuffle = on;     /* 3.15's setting has no callback */
     rb->settings_save();
@@ -951,6 +987,185 @@ static void queue_load(void)
 }
 #endif
 
+/* ------------------------------------------------------------ the clicker as a speaker
+ * The nano's clicker is a small piezo driven by timer D, which Rockbox uses
+ * for its key clicks. Here it plays the music: timer D runs as a PWM output
+ * at 47 kHz (beyond hearing, and beyond what the piezo can follow), and the
+ * width of each pulse follows the music, set ~15,000 times a second by
+ * timer C, the timer Rockbox lends to plugins. The music comes from the
+ * mixer's buffer hook (each block of Rockbox's output as it starts to play),
+ * averaged down to mono at a third of its rate into a ring that timer C
+ * empties. Loudness follows the volume. Tinny, as you'd expect.
+ *
+ * Only while ORBIT is open, and only while music plays. */
+#define SPK_RING   2048                 /* ~140 ms: three of Rockbox's 46 ms blocks */
+#define SPK_PERIOD 512                  /* PWM period in 24 MHz ticks: 47 kHz, 9 bits */
+#define SPK_MID    (SPK_PERIOD / 2)
+
+static int spk_mode = SPK_OFF;          /* what you chose */
+static bool spk_on;                     /* playing on the clicker now */
+static uint16_t spk_ring[SPK_RING];     /* pulse widths */
+static volatile unsigned spk_w, spk_r;  /* written by the hook, read by the timer */
+static volatile bool spk_primed;        /* half full before playing (again) */
+static volatile int spk_click;          /* a key click, mixed in: samples left */
+static int spk_div = 3, spk_n, spk_acc; /* frames per sample; the sample being summed */
+static volatile int spk_k;              /* the volume, as a scale (see spk_buffer) */
+static unsigned spk_freq, spk_rate;     /* the mixer's rate, and the clicker's */
+static bool spk_timer;                  /* timer C is ours */
+static volatile bool spk_lost;          /* ... and someone else took it */
+static long spk_fed, click_at = -100;   /* samples the hook made; when ORBIT last clicked */
+static long spk_since;                  /* when it went on */
+static long spk_away = -HZ;             /* when Rockbox last took the clicker back */
+
+/* Rockbox's next block of output: stereo, 16 bits, at the mixer's rate */
+static void spk_buffer(const void *start, size_t size)
+{
+    const int16_t *x = start;
+    int frames = size / 4, n = spk_n, acc = spk_acc, div = spk_div, k = spk_k, made = 0;
+    unsigned w = spk_w;
+    for (int i = 0; i < frames; i++, x += 2) {
+        acc += x[0] + x[1];
+        if (++n < div) continue;
+        /* acc is 2*div samples: v = their mean * gain * SPK_MID / 32768, and
+         * k = gain * 2^20 / (256 * div), the gain up to 2 at full volume
+         * (the peaks clip: the clicker's quiet) */
+        int v = (acc * k) >> 20;
+        v = v > SPK_MID - 4 ? SPK_MID - 4 : v < 4 - SPK_MID ? 4 - SPK_MID : v;
+        if (w - spk_r < SPK_RING) spk_ring[w++ % SPK_RING] = (uint16_t)(SPK_MID + v);
+        acc = 0; n = 0; made++;
+    }
+    spk_fed += made;
+    spk_w = w; spk_n = n; spk_acc = acc;
+}
+
+#if PLUGIN_API_VERSION >= 287
+static void spk_sampr(uint32_t sampr) { (void)sampr; }   /* picked up by spk_update */
+static const struct mixer_buffer_cbs spk_cbs = { spk_buffer, spk_sampr };
+#define SPK_HOOK(on) rb->mixer_channel_set_buffer_hook(PCM_MIXER_CHAN_PLAYBACK, (on) ? &spk_cbs : NULL)
+#else
+#define SPK_HOOK(on) rb->mixer_channel_set_buffer_hook(PCM_MIXER_CHAN_PLAYBACK, (on) ? spk_buffer : NULL)
+#endif
+
+#ifndef SIMULATOR
+/* timer C: the next pulse width (or a click's), into timer D */
+static void spk_tick(void)
+{
+    static int last = SPK_MID;
+    unsigned r = spk_r, have = spk_w - r;
+    if (!have) spk_primed = false;                 /* ran dry: wait for half a ring */
+    else if (!spk_primed && have >= SPK_RING / 2) spk_primed = true;
+    if (spk_primed) { last = spk_ring[r % SPK_RING]; spk_r = r + 1; }
+    int d = last;
+    if (spk_click > 0) {                            /* 1.25 kHz for 3 ms, as Rockbox clicks */
+        spk_click--;
+        d = (spk_click / 6) & 1 ? SPK_PERIOD - SPK_PERIOD / 8 : SPK_PERIOD / 8;
+    }
+    TDDATA0 = d;
+}
+
+static void spk_timer_gone(void) { spk_lost = true; TDCMD = 1 << 1; }   /* someone else took timer C */
+/* timer D as spk_start sets it: PWM from PCLK/2, no interrupts */
+#define SPK_TDCON 0x0010
+static bool spk_timer_d_ours(void) { return (TDCON & 0x3f70) == SPK_TDCON; }
+static bool spk_headphones(void) { return (PDAT14 & (1 << 5)) != 0; }
+#else
+static bool spk_headphones(void) { return true; }   /* the simulator: always in */
+#endif
+
+#ifdef SIMULATOR
+/* for the tests: how much music played while it was on (the simulator's
+ * audio needn't keep to the clock), from the song's position, sampled as
+ * spk_update goes: a song that's changed counts the rest of the last one */
+static long spk_played;
+static unsigned long spk_el, spk_len;
+static void spk_measure(bool start)
+{
+    struct mp3entry *id3 = rb->audio_current_track();
+    if (!id3) return;
+    if (start) spk_played = 0;
+    else if (id3->length == spk_len && id3->elapsed >= spk_el) spk_played += id3->elapsed - spk_el;
+    else spk_played += (spk_len > spk_el ? spk_len - spk_el : 0) + id3->elapsed;
+    spk_el = id3->elapsed; spk_len = id3->length;
+}
+#else
+#define spk_measure(start) do { } while (0)
+#endif
+
+static void spk_volume(void)
+{
+    int pct = player_volume();                   /* gain (pct/100)^2 * 2 */
+    spk_k = 8192 * pct * pct / 10000 / spk_div;
+}
+
+static void spk_stop(void)
+{
+    if (!spk_on) return;
+    spk_on = false;
+    SPK_HOOK(false);
+#ifndef SIMULATOR
+    if (spk_timer && !spk_lost) rb->timer_unregister();
+    if (spk_timer_d_ours()) TDCMD = 1 << 1;        /* timer D stopped: the clicker's free */
+#endif
+    spk_timer = false;
+    spk_measure(false);
+    TRACE("speaker on=0 fed=%ld ticks=%ld played=%ld", spk_fed, *rb->current_tick - spk_since, spk_played);
+}
+
+static bool spk_start(void)
+{
+    spk_freq = rb->mixer_get_frequency();
+    spk_div = MAX(1, (int)(spk_freq + 8000) / 16000);   /* 44.1 kHz: 3, 14.7 kHz on the clicker */
+    spk_rate = spk_freq / spk_div;
+    spk_w = spk_r = 0; spk_n = spk_acc = 0; spk_primed = false; spk_click = 0; spk_fed = 0; spk_lost = false;
+    spk_volume();
+#ifndef SIMULATOR
+    /* timer D: PWM, PCLK/2 (24 MHz), no interrupts (Rockbox's beeper counts
+     * them down and stops the timer) */
+    TDCMD = 1 << 1;
+    TDCON = TDCON;
+    TDPRE = 0;
+    TDCON = SPK_TDCON;                             /* (no interrupts, start, PCLK/2, PWM) */
+    TDDATA0 = SPK_MID;
+    TDDATA1 = SPK_PERIOD;
+    TDCMD = 1 << 0;
+    if (!rb->timer_register(1, spk_timer_gone, TIMER_FREQ / spk_rate, spk_tick)) {
+        TDCMD = 1 << 1;
+        TRACE("speaker no timer");
+        return false;
+    }
+    spk_timer = true;
+#endif
+    spk_on = true;
+    spk_since = *rb->current_tick;
+    spk_measure(true);
+    SPK_HOOK(true);
+    TRACE("speaker on=1 rate=%u", spk_rate);
+    return true;
+}
+
+/* each frame: on while music plays and the mode says so */
+static void spk_update(void)
+{
+    static long checked;
+    long now = *rb->current_tick;
+    if (now - checked < HZ / 5) return;
+    checked = now;
+    int st = rb->audio_status();
+    bool want = (spk_mode == SPK_ALWAYS || (spk_mode == SPK_AUTO && !spk_headphones()))
+                && (st & AUDIO_STATUS_PLAY) && !(st & AUDIO_STATUS_PAUSE);
+    if (spk_on && (spk_lost || rb->mixer_get_frequency() != spk_freq)) spk_stop();   /* timer gone, or the rate changed */
+#ifndef SIMULATOR
+    /* Rockbox beeping on the clicker itself (its interrupt counts the beep
+     * down, so it's left alone): give way, and come back once it's done
+     * (its longest beep is 0.2 s) */
+    if (spk_on && !spk_timer_d_ours()) { spk_away = now; spk_stop(); }
+#endif
+    if (want && !spk_on && !spk_lost && now - click_at > 2 && now - spk_away > HZ / 2)
+        spk_start();                                 /* (after any click has finished) */
+    else if (!want) spk_stop();
+    if (spk_on) { spk_volume(); spk_measure(false); }
+}
+
 /* The wheel's tick comes from the nano's own clicker (a piezo), as with
  * Apple's firmware, not the headphones. Rockbox's keyclick_click() drives
  * the piezo when its "hardware keyclick" setting is on (off by default), so
@@ -958,6 +1173,8 @@ static void queue_load(void)
  * Nothing in between yields, so nothing else sees the change. */
 void plat_click(void)
 {
+    click_at = *rb->current_tick;
+    if (spk_on) { spk_click = 48; TRACE("click speaker"); return; }   /* the clicker's playing: mixed in */
 #ifdef HAVE_HARDWARE_CLICK
     struct user_settings *gs = rb->global_settings;
     bool hw = gs->keyclick_hardware;
@@ -990,6 +1207,7 @@ int plat_sleep(int minutes)
  * is busy being written, and says so itself. */
 void plat_power_off(void)
 {
+    spk_stop();
     TRACE("power off");
     path_done();
     rb->default_event_handler(SYS_POWEROFF);
@@ -1008,7 +1226,23 @@ static void prefs_write(void)
     if (fd >= 0) { rb->write(fd, &prefs, sizeof prefs); rb->close(fd); }
 }
 
-void plat_save_prefs(uint32_t p) { prefs.prefs = p; prefs_write(); TRACE("prefs %lx", (unsigned long)p); }
+/* (the clicker speaker's mode rides along, in bits 12-13) */
+void plat_save_prefs(uint32_t p)
+{
+    prefs.prefs = (p & ~0x3000u) | (uint32_t)spk_mode << 12;
+    prefs_write();
+    TRACE("prefs %lx", (unsigned long)prefs.prefs);
+}
+
+int plat_speaker(int mode)
+{
+    if (mode >= SPK_OFF && mode <= SPK_ALWAYS && mode != spk_mode) {
+        spk_mode = mode;
+        plat_save_prefs(prefs.prefs);
+        TRACE("speaker mode=%d", mode);
+    }
+    return spk_mode;
+}
 
 static bool prefs_read(void)
 {
@@ -1116,6 +1350,70 @@ int plat_autostart(int on)
     return on;
 #endif
 }
+
+/* ------------------------------------------------------------ the sound
+ * ORBIT's EQ presets are settings for Rockbox's own ten-band equaliser
+ * (eqpresets.h, made by tools/eqfit.py): picking one sets its bands and
+ * precut and switches the equaliser on, as Rockbox's EQ menu would, and
+ * Rockbox's EQ menu shows them. Rockbox 4.0 and later apply them at once,
+ * through the setting's own callback; 3.15 gives plugins no way to, so
+ * they're saved and heard from its next start (Off is heard at once). */
+#define ORBIT_EQ_SETTINGS
+#include "eqpresets.h"
+
+#if PLUGIN_API_VERSION >= 287
+#define EQ_TYPE(b) ((b) == 0 ? EQ_FILTER_LOW_SHELF : (b) == EQ_NUM_BANDS - 1 ? EQ_FILTER_HIGH_SHELF : EQ_FILTER_PEAK)
+#endif
+
+static bool eq_is(int k)
+{
+    const struct user_settings *gs = rb->global_settings;
+    if ((int)gs->eq_precut != eq_settings[k].precut) return false;
+    for (int b = 0; b < EQ_NUM_BANDS; b++) {
+        const struct eq_band_setting *e = &gs->eq_band_settings[b];
+        if (e->cutoff != eq_settings[k].band[b][0] || e->q != eq_settings[k].band[b][1] ||
+            e->gain != eq_settings[k].band[b][2]) return false;
+#if PLUGIN_API_VERSION >= 287
+        if (e->type != EQ_TYPE(b)) return false;
+#endif
+    }
+    return true;
+}
+
+int plat_eq(int preset)
+{
+    struct user_settings *gs = rb->global_settings;
+    if (preset >= 0 && preset <= EQ_PRESETS) {
+        if (preset) {
+            int k = preset - 1;
+            gs->eq_precut = eq_settings[k].precut;
+            for (int b = 0; b < EQ_NUM_BANDS; b++) {
+                struct eq_band_setting *e = &gs->eq_band_settings[b];
+#if PLUGIN_API_VERSION >= 287
+                e->type = EQ_TYPE(b);
+#endif
+                e->cutoff = eq_settings[k].band[b][0];
+                e->q = eq_settings[k].band[b][1];
+                e->gain = eq_settings[k].band[b][2];
+            }
+        }
+#if OLD_API
+        gs->eq_enabled = preset > 0;
+        if (!preset) rb->dsp_eq_enable(false);
+#else
+        apply_bool(&gs->eq_enabled, preset > 0);
+#endif
+        rb->settings_save();
+        TRACE("eq preset=%d enabled=%d precut=%u band0=%d/%d/%d band9=%d/%d/%d", preset, gs->eq_enabled,
+              gs->eq_precut, gs->eq_band_settings[0].cutoff, gs->eq_band_settings[0].q, gs->eq_band_settings[0].gain,
+              gs->eq_band_settings[9].cutoff, gs->eq_band_settings[9].q, gs->eq_band_settings[9].gain);
+    }
+    if (!gs->eq_enabled) return 0;
+    for (int k = 0; k < EQ_PRESETS; k++) if (eq_is(k)) return k + 1;
+    return -1;
+}
+
+int plat_eq_live(void) { return !OLD_API; }
 
 /* the core's sim-only transport hooks, unused here */
 void plat_audio_start(int t) { (void)t; }
@@ -1601,6 +1899,17 @@ struct ipu { uint32_t path, link, dbid_lo, dbid_hi; };
 static struct ipu *ipu;
 static int n_ipu;
 
+/* iTunes' id for each song (0: iTunes doesn't know it), for its playlists,
+ * which list songs by id. Looked up one by one: a playlist is read once. */
+static uint32_t *tid_of; static int n_it;
+
+static int track_of_tid(uint32_t tid)
+{
+    if (tid && n_it)
+        for (int t = 0; t < ntrk; t++) if (tid_of[t] == tid) return t;
+    return -1;
+}
+
 /* a path, as the iTunesDB (":iPod_Control:Music:F00:X.mp3") or Rockbox
  * ("/iPod_Control/Music/F00/X.mp3") has it, hashed; FAT ignores case */
 static uint32_t path_hash(const char *p)
@@ -1744,18 +2053,20 @@ static int artdb_match(struct ipa *list, int n)
 
 static void ipod_scan(void)
 {
-    ipa = NULL; ipa_pictures = 0; ipu = NULL; n_ipu = 0;
+    ipa = NULL; ipa_pictures = 0; ipu = NULL; n_ipu = 0; n_it = 0;
+    rb->memset(tid_of, 0, ntrk * sizeof *tid_of);
     if (!nalb) return;
     int fd = rb->open(ITDB_FILE, O_RDONLY);
     if (fd < 0) return;
     /* room for the table: what the library left of the string space */
-    size_t need = nalb * sizeof *ipa, used = (str_used + 3) & ~3u;
-    if (used + need > str_max) { rb->close(fd); TRACE("ipod art no room"); return; }
-    ipa = (struct ipa *)(str + used);
-    str_used = used + need;
-    rb->memset(ipa, 0, need);
-    for (int al = 0; al < nalb; al++)
-        ipa[al].key = fnv(str + alb[al].title, fnv(str + art_name[alb[al].artist], 2166136261u));
+    size_t used = (str_used + 3) & ~3u, need = nalb * sizeof *ipa;
+    if (used + need <= str_max) {
+        ipa = (struct ipa *)(str + used);
+        str_used = used + need;
+        rb->memset(ipa, 0, need);
+        for (int al = 0; al < nalb; al++)
+            ipa[al].key = fnv(str + alb[al].title, fnv(str + art_name[alb[al].artist], 2166136261u));
+    } else TRACE("ipod art no room");
 
     /* 1. the songs: mhbd > mhsd (type 1) > mhlt > mhit > mhod */
     static char album[256], artist[256], aartist[256], fpath[256];
@@ -1777,27 +2088,31 @@ static void ipod_scan(void)
                 for (uint32_t i = 0; i < ntr; i++) {
                     rd_at(p);
                     if (!rd_tag("mhit")) break;
-                    uint32_t thl = rd_le(4), ttotal = rd_le(4), nmhod = rd_le(4);
+                    uint32_t thl = rd_le(4), ttotal = rd_le(4), nmhod = rd_le(4), tid = rd_le(4);
                     rd_at(p + 112);
                     uint32_t lo = rd_le(4), hi = rd_le(4);
                     rd_at(p + 124); int count = rd_le(2);
                     rd_at(p + 164); int has = rd_byte();
                     uint32_t link = 0;
                     if (thl >= 0x184) { rd_at(p + 352); link = rd_le(4); }
-                    if (count > 0 || has == 1 || link) {
-                        album[0] = artist[0] = aartist[0] = 0;
-                        long q = p + thl, at_path = -1;
-                        for (uint32_t k = 0; k < nmhod && q < p + (long)ttotal; k++) {
-                            rd_at(q);
-                            if (!rd_tag("mhod")) break;
-                            rd_le(4); uint32_t mtotal = rd_le(4), mtype = rd_le(4);
-                            if (mtype == 3) itdb_string(q, album, sizeof album);
-                            else if (mtype == 4) itdb_string(q, artist, sizeof artist);
-                            else if (mtype == 22) itdb_string(q, aartist, sizeof aartist);
-                            else if (mtype == 2) at_path = q;
-                            if (mtotal < 12) break;
-                            q += mtotal;
-                        }
+                    bool art = ipa && (count > 0 || has == 1 || link);
+                    album[0] = artist[0] = aartist[0] = fpath[0] = 0;
+                    long q = p + thl;
+                    for (uint32_t k = 0; k < nmhod && q < p + (long)ttotal; k++) {
+                        rd_at(q);
+                        if (!rd_tag("mhod")) break;
+                        rd_le(4); uint32_t mtotal = rd_le(4), mtype = rd_le(4);
+                        if (mtype == 2) itdb_string(q, fpath, sizeof fpath);
+                        else if (!art) ;
+                        else if (mtype == 3) itdb_string(q, album, sizeof album);
+                        else if (mtype == 4) itdb_string(q, artist, sizeof artist);
+                        else if (mtype == 22) itdb_string(q, aartist, sizeof aartist);
+                        if (mtotal < 12) break;
+                        q += mtotal;
+                    }
+                    int t = fpath[0] ? track_of_path(fpath) : -1;
+                    if (t >= 0 && !tid_of[t]) { tid_of[t] = tid; n_it++; }
+                    if (art) {
                         const char *ar = *aartist ? aartist : *artist ? artist : "Unknown Artist";
                         uint32_t key = fnv(*album ? album : "Unknown Album", fnv(ar, 2166136261u));
                         bool known = false;
@@ -1809,12 +2124,12 @@ static void ipod_scan(void)
                                                         .dbid_hi = hi, .linked = 1 };
                                 linked++;
                             }
-                        if (!known && at_path >= 0 && str_used + sizeof *ipu <= str_max) {
-                            itdb_string(at_path, fpath, sizeof fpath);
+                        if (!known && fpath[0] && str_used + sizeof *ipu <= str_max) {
                             ipu[n_ipu++] = (struct ipu){ path_hash(fpath), link, lo, hi };
                             str_used += sizeof *ipu;
                         }
                     }
+                    if ((i & 63) == 63) rb->yield();
                     if (ttotal < thl || !ttotal) break;
                     p += ttotal;
                 }
@@ -1826,7 +2141,7 @@ static void ipod_scan(void)
     rb->close(fd);
 
     ipa_pictures = linked ? artdb_match(ipa, nalb) : 0;
-    TRACE("ipod art albums=%d pictures=%d by_path=%d", linked, ipa_pictures, n_ipu);
+    TRACE("ipod art albums=%d pictures=%d by_path=%d ids=%d", linked, ipa_pictures, n_ipu, n_it);
 }
 
 /* An album's picture from iPod_Control/Artwork, fitted into ART x ART */
@@ -2045,7 +2360,6 @@ static void boost(bool on);
 
 /* Cover decoding's buffers, one block of memory: free for this while no
  * cover is being decoded (at the start, and while deleting) */
-static unsigned char *scratch; static size_t scratch_size;
 
 static void scratch_claim(void)
 {
@@ -2109,6 +2423,24 @@ static int dead_find(const struct dead *a, int n, const char *path)
     int lo = 0, hi = n;
     while (lo < hi) { int m = (lo + hi) / 2; if (dead_cmp(&a[m], &k) < 0) lo = m + 1; else hi = m; }
     return lo < n && !dead_cmp(&a[lo], &k) ? lo : -1;
+}
+
+/* a deleted file, and the copy of the song still here (or -1) */
+struct redir { struct dead h; int32_t to; };
+static void redir_sort(struct redir *a, int n)
+{
+    for (int gap = n / 2; gap > 0; gap /= 2)
+        for (int i = gap; i < n; i++)
+            for (int j = i - gap; j >= 0 && dead_cmp(&a[j].h, &a[j + gap].h) > 0; j -= gap) {
+                struct redir t = a[j]; a[j] = a[j + gap]; a[j + gap] = t;
+            }
+}
+static int redir_find(const struct redir *a, int n, const char *path)
+{
+    struct dead k = { path_hash(path), path_hash2(path) };
+    int lo = 0, hi = n;
+    while (lo < hi) { int m = (lo + hi) / 2; if (dead_cmp(&a[m].h, &k) < 0) lo = m + 1; else hi = m; }
+    return lo < n && !dead_cmp(&a[lo].h, &k) ? lo : -1;
 }
 
 /* ---- what ORBIT deleted and Rockbox's database may still list */
@@ -2729,7 +3061,8 @@ static int itdb_delete(unsigned char *buf, int cap, bool *unreadable)
     return 1;
 }
 
-/* ---- the queue, without the deleted songs.
+/* ---- the queue, less some of its songs: the deleted ones, one taken out
+ * of Up Next, or all of Up Next.
  * The playing song, if it went, gives way to the next (or the music stops,
  * if it was the last); otherwise it carries on exactly where it is. Rockbox
  * gives plugins no way to take songs out of its queue, so it's built again
@@ -2739,6 +3072,9 @@ static int itdb_delete(unsigned char *buf, int cap, bool *unreadable)
 static uint8_t *gone;                     /* per track: deleted */
 #define GONE(t) ((t) >= 0 && (gone[(t) >> 3] & (1 << ((t) & 7))))
 static struct dead *gone_h; static int ngone;
+static struct redir *redir;               /* the same, and where your playlists go instead */
+
+enum { QR_GONE, QR_ONE, QR_AFTER };       /* the deleted songs; the one at `which`; all after the playing one */
 
 static void resume_at(int index, const char *path, unsigned long elapsed, unsigned long offset)
 {
@@ -2751,7 +3087,8 @@ static void resume_at(int index, const char *path, unsigned long elapsed, unsign
     }
 }
 
-static void queue_drop_gone(void)
+/* Returns how many songs went, or -1 if it couldn't be done. */
+static int queue_rebuild(int how, int which)
 {
     struct mp3entry *id3 = current();
     struct system_status *g = rb->global_status;
@@ -2760,39 +3097,53 @@ static void queue_drop_gone(void)
     unsigned long offset = playing ? id3->offset : g->resume_offset;
     bool wrap = rb->global_settings->repeat_mode == REPEAT_ALL;
     static char path[MAX_PATH];
+    uq_epoch++;
     if (!playing) {
-        if (g->resume_index < 0) return;
-        if (!res_loaded && rb->playlist_resume() == -1) return;
+        if (g->resume_index < 0) return 0;
+        if (!res_loaded && rb->playlist_resume() == -1) return 0;
         res_loaded = true;
     }
 #if OLD_API
     if (!q_owned) {
+        if (how != QR_GONE) return -1;    /* 3.15 can't say where it is in a queue it didn't start */
         /* a queue started outside ORBIT: Rockbox passes over missing files */
         if (playing && GONE(player_track())) rb->audio_next();
         else if (playing) rb->audio_flush_and_reload_tracks();
-        return;
+        return 0;
     }
     int cur = playing ? player_pos() : g->resume_index;
     if (cur < 0 || cur >= q_n) {
+        if (how != QR_GONE) return -1;
         /* lost track of where it is: let Rockbox pass over the missing files */
         q_owned = false; q_n = 0;
         if (playing && GONE(player_track())) rb->audio_next();
         else if (playing) rb->audio_flush_and_reload_tracks();
-        return;
+        return 0;
     }
     int k = 0, at = -1, ins = -1;
     bool cur_gone = false;
     for (int i = 0; i < q_n; i++) {
         int t = q_order[i];
         if (i == q_ins) ins = k;                   /* where Up Next goes, moved up */
-        if (GONE(t)) { if (i == cur) cur_gone = true; continue; }
+        bool drop = how == QR_GONE ? GONE(t) : how == QR_ONE ? i == which : i > cur;
+        if (drop) { if (i == cur) cur_gone = true; continue; }
         if (at < 0 && i >= cur) at = k;
         q_order[k++] = t;
     }
     if (q_ins == q_n) ins = k;
-    if (k == q_n) return;
-    int m = 0;
-    for (int i = 0; i < q_n; i++) if (!GONE(q_orig[i])) q_orig[m++] = q_orig[i];
+    if (k == q_n) return 0;
+    int dropped = q_n - k, m = 0;
+    if (how == QR_GONE) {
+        for (int i = 0; i < q_n; i++) if (!GONE(q_orig[i])) q_orig[m++] = q_orig[i];
+    } else {
+        /* the original order keeps the songs that stay, each as often as it's
+         * still queued (counted in the cover buffers, free just now) */
+        scratch_claim();
+        uint8_t *cnt = scratch;
+        rb->memset(cnt, 0, ntrk);
+        for (int i = 0; i < k; i++) if (cnt[q_order[i]] < 255) cnt[q_order[i]]++;
+        for (int i = 0; i < q_n; i++) if (cnt[q_orig[i]]) { cnt[q_orig[i]]--; q_orig[m++] = q_orig[i]; }
+    }
     q_n = k;
     if (at < 0 && wrap) at = 0;
     if (cur_gone) elapsed = offset = 0;
@@ -2818,26 +3169,30 @@ static void queue_drop_gone(void)
         path_done();
     } else resume_at(-1, NULL, 0, 0);
     if (q_owned) queue_save();
-    TRACE("queue without deleted n=%d at=%d playing=%d", q_n, at, playing);
+    TRACE("queue without %s n=%d at=%d playing=%d", how == QR_GONE ? "deleted" : how == QR_ONE ? "one" : "upnext",
+          q_n, at, playing);
 #else
     int n = rb->playlist_amount();
-    if (n <= 0) return;
+    if (n <= 0) return 0;
     int first = rb->playlist_get_first_index(NULL);
     int cur = playing ? player_pos() : (g->resume_index - first + n) % n;
     if (cur < 0) {                            /* lost track of where it is */
+        if (how != QR_GONE) return -1;
         if (playing) rb->audio_flush_and_reload_tracks();
-        return;
+        return 0;
     }
     static struct playlist_track_info info;
     static char at_path[MAX_PATH];
     rb->mkdir(CACHE_DIR);
     int fd = rb->open(REQUEUE_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd < 0) return;
+    if (fd < 0) return -1;
     int kept = 0, at = -1, dropped = 0, last = -1;
     bool cur_gone = false, ok = true;
     for (int d = 0; d < n && ok; d++) {
         if (rb->playlist_get_track_info(NULL, (first + d) % n, &info) < 0) { ok = false; break; }
-        if (ngone && dead_find(gone_h, ngone, info.filename) >= 0) {
+        bool drop = how == QR_GONE ? ngone && dead_find(gone_h, ngone, info.filename) >= 0
+                  : how == QR_ONE ? d == which : d > cur;
+        if (drop) {
             dropped++;
             if (d == cur) cur_gone = true;
             continue;
@@ -2850,11 +3205,15 @@ static void queue_drop_gone(void)
         if ((d & 31) == 31) rb->yield();
     }
     rb->close(fd);
-    if (!ok || !dropped) { rb->remove(REQUEUE_FILE); TRACE("queue without deleted none ok=%d", ok); return; }
+    if (!ok || !dropped) {
+        rb->remove(REQUEUE_FILE);
+        TRACE("queue without %s none ok=%d", how == QR_GONE ? "deleted" : "upnext", ok);
+        return ok ? 0 : -1;
+    }
     if (at < 0 && wrap && kept) { at = 0; rb->strlcpy(at_path, path, sizeof at_path); }
     if (cur_gone) elapsed = offset = 0;
     if (playing && at < 0) rb->audio_stop();
-    if (rb->playlist_create(NULL, NULL) != 0) { rb->remove(REQUEUE_FILE); return; }
+    if (rb->playlist_create(NULL, NULL) != 0) { rb->remove(REQUEUE_FILE); return -1; }
     fd = rb->open(REQUEUE_FILE, O_RDONLY);
     int in = 0;
     while (fd >= 0 && rb->read_line(fd, path, sizeof path) > 0) {
@@ -2871,18 +3230,106 @@ static void queue_drop_gone(void)
     } else if (at >= 0) resume_at(at, at_path, elapsed, offset);
     else resume_at(-1, NULL, 0, 0);
     ins_last = in == kept && at >= 0 && ins_last > cur && last > at ? last : -1;
-    TRACE("queue without deleted n=%d at=%d playing=%d", in, at, playing);
+    TRACE("queue without %s n=%d at=%d playing=%d", how == QR_GONE ? "deleted" : how == QR_ONE ? "one" : "upnext",
+          in, at, playing);
 #endif
     cur_path[0] = 0; resolved_at = -1; res_index = -2;
+    return dropped;
 }
 
-/* ---- ORBIT's library without them: ids close up, in the same order */
-static void library_drop_gone(unsigned char *room)
+static void queue_drop_gone(void) { queue_rebuild(QR_GONE, 0); }
+
+/* ---- Up Next: the songs after the playing one, as the queue has them */
+int player_upnext_count(void)
+{
+    if (!current()) return 0;
+    int pos = player_pos();
+#if OLD_API
+    if (!q_owned || pos < 0) return -1;
+    return MAX(0, q_n - pos - 1);
+#else
+    if (pos < 0) return -1;
+    return MAX(0, rb->playlist_amount() - pos - 1);
+#endif
+}
+
+#if !OLD_API
+/* Rockbox reads a queue's file names from its playlist file as they're
+ * asked for: the rows on screen keep theirs */
+#define UQ_ROWS 16
+static struct uq_row { unsigned epoch; int n, first, idx, t; char name[64]; } uq_rows[UQ_ROWS];
+#endif
+
+int player_upnext(int i, const char **name)
+{
+    if (name) *name = "";
+    if (i < 0 || i >= player_upnext_count()) return -1;
+    int pos = player_pos();
+#if OLD_API
+    return q_order[pos + 1 + i];
+#else
+    int n = rb->playlist_amount(), first = rb->playlist_get_first_index(NULL);
+    int idx = (first + pos + 1 + i) % n;
+    struct uq_row *r = &uq_rows[i % UQ_ROWS];
+    if (r->epoch != uq_epoch + 1 || r->n != n || r->first != first || r->idx != idx) {
+        static struct playlist_track_info info;
+        *r = (struct uq_row){ uq_epoch + 1, n, first, idx, -1, "" };
+        if (rb->playlist_get_track_info(NULL, idx, &info) >= 0) {
+            r->t = track_of_path(info.filename);
+            const char *base = rb->strrchr(info.filename, '/');
+            rb->strlcpy(r->name, base ? base + 1 : info.filename, sizeof r->name);
+            char *dot = rb->strrchr(r->name, '.');
+            if (dot && dot != r->name) *dot = 0;
+        }
+    }
+    if (name) *name = r->name;
+    return r->t;
+#endif
+}
+
+void player_upnext_play(int i)
+{
+    if (i < 0 || i >= player_upnext_count()) return;
+    int pos = player_pos();
+#if OLD_API
+    q_expect = pos + 1 + i;
+    rb->playlist_start(pos + 1 + i, 0, 0);
+#else
+    int n = rb->playlist_amount(), first = rb->playlist_get_first_index(NULL);
+    rb->playlist_start((first + pos + 1 + i) % n, 0, 0);
+#endif
+    uq_epoch++;
+    cur_path[0] = 0; resolved_at = -1;
+    TRACE("upnext play i=%d", i);
+}
+
+int player_upnext_remove(int i)
+{
+    if (i < 0 || i >= player_upnext_count()) return -1;
+    int r = queue_rebuild(QR_ONE, player_pos() + 1 + i);
+    TRACE("upnext remove i=%d dropped=%d", i, r);
+    if (r <= 0) { orbit_hint("Couldn't change Up Next"); return -1; }
+    return 0;
+}
+
+int player_upnext_clear(void)
+{
+    int c = player_upnext_count();
+    if (c < 0) { orbit_hint("Couldn't change Up Next"); return -1; }
+    int r = c ? queue_rebuild(QR_AFTER, 0) : 0;
+    TRACE("upnext clear dropped=%d", r);
+    if (r < 0) { orbit_hint("Couldn't change Up Next"); return -1; }
+    return 0;
+}
+
+/* ---- ORBIT's library without them: ids close up, in the same order.
+ * Returns the map from old ids to new (-1: gone), in room. */
+static int *library_drop_gone(unsigned char *room)
 {
     int *map = (int *)room;
     int *amap = map + ntrk;
     int *rmap = amap + nalb;
-    int k = 0;
+    int k = 0, old_n = ntrk;
     for (int t = 0; t < ntrk; t++) {
         if (GONE(t)) { map[t] = -1; continue; }
         map[t] = k;
@@ -2925,8 +3372,22 @@ static void library_drop_gone(unsigned char *room)
     for (int i = 0; i < q_n; i++) { q_order[i] = map[q_order[i]]; q_orig[i] = map[q_orig[i]]; }
     q_pos = -1; q_expect = -1;
 #endif
-    cur_path[0] = 0; resolved_at = -1; res_index = -2;
+    paths_index();
+    n_it = 0;                                 /* iTunes' ids, for the songs still here */
+    for (int t = 0; t < old_n; t++) if (map[t] >= 0) { tid_of[map[t]] = tid_of[t]; n_it += tid_of[t] != 0; }
+    cur_path[0] = 0; resolved_at = -1; res_index = -2; uq_epoch++;
     TRACE("lib tracks=%d albums=%d artists=%d", ntrk, nalb, nart);
+    return map;
+}
+
+/* another copy of a song that's going: same album, same title (what Remove
+ * Duplicates leaves) */
+static int survivor(int g)
+{
+    for (int t = 0; t < ntrk; t++)
+        if (!GONE(t) && trk[t].album == trk[g].album && !rb->strcasecmp(str + trk[t].title, str + trk[g].title))
+            return t;
+    return -1;
 }
 
 /* The better of two copies of a song: the one iTunes knows about, then the
@@ -2946,6 +3407,8 @@ int lib_track_rank(int t)
     return r;
 }
 
+static void playlists_scan(const struct redir *gone, int ngone);
+
 int lib_delete(const int *ids, int n)
 {
     static char path[MAX_PATH];
@@ -2958,6 +3421,7 @@ int lib_delete(const int *ids, int n)
     gone = p;                       p += (maxtrk + 7) / 8;
     p = (unsigned char *)(((unsigned long)p + 3) & ~3UL);
     gone_h = (struct dead *)p;      p += n * sizeof *gone_h;
+    redir = (struct redir *)p;      p += n * sizeof *redir;
     unsigned char *work = p;
     size_t work_size = scratch + scratch_size - work;
     rb->memset(pick, 0, (maxtrk + 7) / 8);
@@ -3010,16 +3474,24 @@ int lib_delete(const int *ids, int n)
             if (!track_path(tt, path, sizeof path)) { failed++; continue; }
             if (rb->remove(path) < 0 && rb->file_exists(path)) { failed++; TRACE("delete failed %s", path); continue; }
             gone[tt >> 3] |= 1 << (tt & 7);
-            gone_h[ngone].h1 = dl[j].h1; gone_h[ngone].h2 = dl[j].h2; ngone++;
+            gone_h[ngone].h1 = dl[j].h1; gone_h[ngone].h2 = dl[j].h2;
+            redir[ngone] = (struct redir){ gone_h[ngone], tt };
+            ngone++;
             done++;
         }
         path_done();
     }
     if (done) {
+        for (int i = 0; i < ngone; i++) redir[i].to = survivor(redir[i].to);
         dead_sort(gone_h, ngone);
         dead_add(gone_h, ngone, (struct dead *)work, work_size / sizeof(struct dead));
         queue_drop_gone();
-        library_drop_gone(work);
+        int *map = library_drop_gone(work);
+        for (int i = 0; i < ngone; i++) if (redir[i].to >= 0) redir[i].to = map[redir[i].to];
+        redir_sort(redir, ngone);
+        /* iTunes' playlists have changed; yours lose the songs too, or
+         * have the copy that's still here instead */
+        playlists_scan(redir, ngone);
     }
     TRACE("deleted n=%d failed=%d unreadable=%d", done, failed, unreadable);
     boost(false);
@@ -3028,6 +3500,567 @@ int lib_delete(const int *ids, int n)
         return -1;
     }
     return done;
+}
+
+/* ------------------------------------------------------------------ playlists
+ * One list, by name: the playlists iTunes (or the Finder) synced, read from
+ * its database on the iPod (only iTunes changes those), and your own, made
+ * on the iPod: files in Rockbox's playlist folder (/Playlists unless it's set
+ * otherwise), which syncing leaves alone and Rockbox's own Playlists menu
+ * shows too. ORBIT writes them as .m3u8: each song's path on a line, after
+ * an #EXTINF line with its length, artist and title, so other players, and
+ * ORBIT itself if the files move, can still find the songs. Files Rockbox or
+ * a computer made are read too: paths absolute or relative to the file,
+ * Windows backslashes and drive letters, a Mac's /Volumes/<iPod>, file://
+ * URLs, and .m3u in Rockbox's codepage (made .m3u8 if ORBIT changes one). */
+
+#define MAX_PL 128
+#define PL_NAMES 4096
+enum { PK_ITUNES, PK_M3U8, PK_M3U };
+struct pl {
+    uint16_t name;                  /* in pl_names */
+    uint16_t uid;
+    uint8_t kind;
+    int32_t at, end, listed;        /* iTunes: where its entries are, and how many */
+    int32_t size;                   /* the songs it lists that are in the library */
+};
+static struct pl pls[MAX_PL];
+static int npl;
+static char pl_names[PL_NAMES]; static int pl_names_used;
+static uint16_t pl_uid;
+static int *plc; static int plc_cap, plc_n; static uint16_t plc_uid;  /* one playlist's songs */
+
+static uint16_t pl_next_uid(void) { if (!++pl_uid) pl_uid = 1; return pl_uid; }
+
+static int pl_add_name(const char *name)
+{
+    int n = rb->strlen(name) + 1;
+    if (pl_names_used + n > PL_NAMES) return -1;
+    rb->memcpy(pl_names + pl_names_used, name, n);
+    pl_names_used += n;
+    return pl_names_used - n;
+}
+
+static void pl_drop_name(int off)
+{
+    int n = rb->strlen(pl_names + off) + 1;
+    rb->memmove(pl_names + off, pl_names + off + n, pl_names_used - off - n);
+    pl_names_used -= n;
+    for (int p = 0; p < npl; p++) if (pls[p].name > off) pls[p].name -= n;
+}
+
+static void pl_sort(void)
+{
+    for (int i = 1; i < npl; i++)
+        for (int j = i; j > 0 && rb->strcasecmp(pl_names + pls[j - 1].name, pl_names + pls[j].name) > 0; j--) {
+            struct pl t = pls[j]; pls[j] = pls[j - 1]; pls[j - 1] = t;
+        }
+}
+
+static int pl_of_uid(int uid) { for (int p = 0; p < npl; p++) if (pls[p].uid == uid) return p; return -1; }
+
+/* a playlist called that (case aside): own 1 yours, 0 iTunes', -1 either */
+static int pl_named(const char *name, int own)
+{
+    for (int p = 0; p < npl; p++)
+        if ((own < 0 || own == (pls[p].kind != PK_ITUNES)) && !rb->strcasecmp(pl_names + pls[p].name, name)) return p;
+    return -1;
+}
+
+static char pl_dirbuf[MAX_PATH];
+static const char *pl_dir(void)
+{
+    const char *d = (const char *)rb->global_settings->playlist_catalog_dir;
+    rb->strlcpy(pl_dirbuf, d && d[0] == '/' ? d : "/Playlists", sizeof pl_dirbuf);
+    int n = rb->strlen(pl_dirbuf);
+    while (n > 1 && pl_dirbuf[n - 1] == '/') pl_dirbuf[--n] = 0;
+    return pl_dirbuf;
+}
+
+static void pl_file(int p, char *buf, int len, const char *suffix)
+{
+    rb->snprintf(buf, len, "%s/%s.%s%s", pl_dir(), pl_names + pls[p].name,
+                 pls[p].kind == PK_M3U ? "m3u" : "m3u8", suffix);
+}
+
+/* ---- a playlist file's lines, as songs */
+
+/* "/a/./b//c/../d" as "/a/b/d" */
+static void path_tidy(char *p)
+{
+    char *out = p, *in = p;
+    while (*in) {
+        while (*in == '/') in++;
+        if (!*in) break;
+        char *seg = in;
+        while (*in && *in != '/') in++;
+        int len = in - seg;
+        if (len == 1 && seg[0] == '.') continue;
+        if (len == 2 && seg[0] == '.' && seg[1] == '.') {
+            while (out > p && *--out != '/') ;
+            continue;
+        }
+        *out++ = '/';
+        rb->memmove(out, seg, len);
+        out += len;
+    }
+    if (out == p) *out++ = '/';
+    *out = 0;
+}
+
+static int hexval(int c) { return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1; }
+
+/* the file a playlist line names, as a path on the iPod */
+static void line_path(const char *l, const char *dir, char *out, int len)
+{
+    static char tmp[MAX_PATH];
+    bool url = !rb->strncasecmp(l, "file://", 7);
+    if (url) { l += 7; if (l[0] == '/' && l[1] && l[2] == ':') l++; }       /* file:///C:/... */
+    int n = 0;
+    for (; *l && n < (int)sizeof tmp - 1; l++) {
+        int c = (unsigned char)*l;
+        if (url && c == '%' && hexval(l[1]) >= 0 && hexval(l[2]) >= 0) { c = hexval(l[1]) * 16 + hexval(l[2]); l += 2; }
+        tmp[n++] = c == '\\' ? '/' : c;
+    }
+    tmp[n] = 0;
+    const char *p = tmp;
+    if (((p[0] | 32) >= 'a' && (p[0] | 32) <= 'z') && p[1] == ':') p += 2;   /* a Windows drive */
+    if (!rb->strncasecmp(p, "/Volumes/", 9)) {                               /* the iPod, on a Mac */
+        const char *v = rb->strchr(p + 9, '/');
+        p = v ? v : "/";
+    }
+    if (p[0] == '/') rb->strlcpy(out, p, len);
+    else rb->snprintf(out, len, "%s/%s", dir, p);
+    path_tidy(out);
+}
+
+/* "#EXTINF:secs,Artist - Title": the song by its title (and artist) */
+static int track_by_info(const char *info)
+{
+    const char *c = rb->strchr(info, ',');
+    if (!c) return -1;
+    c++;
+    const char *sep = rb->strcasestr(c, " - "), *title = sep ? sep + 3 : c;
+    int alen = sep ? sep - c : 0, best = -1;
+    for (int t = 0; t < ntrk; t++) {
+        if (rb->strcasecmp(str + trk[t].title, title)) continue;
+        const char *ar = str + art_name[alb[trk[t].album].artist];
+        if (!sep || ((int)rb->strlen(ar) == alen && !rb->strncasecmp(ar, c, alen))) return t;
+        if (best < 0) best = t;
+    }
+    return best;
+}
+
+/* One pass over playlist p's file. It lists songs: with what, see PW. */
+enum { PW_COUNT, PW_LOAD, PW_REMOVE, PW_CLEAN, PW_CONVERT };
+static struct {
+    int skip;                                  /* PW_REMOVE: which song, as lib_playlist_songs() counts */
+    const struct redir *gone; int ngone;       /* PW_CLEAN: the files just deleted */
+    int songs, changed;                        /* out: songs it lists (that are in the library), entries changed */
+} PW;
+
+static bool pl_put(int fd, const char *a, const char *b)
+{
+    return fd < 0 || rb->fdprintf(fd, "%s%s\n", a, b) > 0;
+}
+
+/* a song as ORBIT lists it: its length, artist and title, then its file.
+ * 1 written, 0 its file isn't known, -1 couldn't write */
+static int pl_put_song(int fd, int t)
+{
+    static char song[MAX_PATH];
+    if (!track_path(t, song, sizeof song)) return 0;
+    return rb->fdprintf(fd, "#EXTINF:%d,%s - %s\n%s\n", trk[t].secs,
+                        str + art_name[alb[trk[t].album].artist], str + trk[t].title, song) > 0 ? 1 : -1;
+}
+
+/* Returns false if the file couldn't be read, or rewritten. Rewriting
+ * (PW_REMOVE, PW_CLEAN, PW_CONVERT) writes a new file beside it, in UTF-8,
+ * and swaps it in only if something changed (or it was .m3u). */
+static bool pl_pass(int p, int mode)
+{
+    static char src[MAX_PATH], tmp[MAX_PATH], line[MAX_PATH + 64], dec[3 * (MAX_PATH + 64)], info[MAX_PATH + 64], abs[MAX_PATH];
+    pl_file(p, src, sizeof src, "");
+    int in = rb->open(src, O_RDONLY);
+    if (in < 0) return false;
+    bool utf8 = pls[p].kind != PK_M3U;
+    int out = -1;
+    if (mode >= PW_REMOVE) {
+        rb->snprintf(tmp, sizeof tmp, "%s/%s.m3u8" NEW_SUFFIX, pl_dir(), pl_names + pls[p].name);
+        out = rb->open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (out < 0) { rb->close(in); return false; }
+    }
+    const char *dir = pl_dir();
+    bool have_info = false, ok = true, first = true;
+    int listed = 0;                                       /* songs found so far, as first listed */
+    PW.songs = PW.changed = 0;
+    if (mode == PW_LOAD) plc_n = 0;
+    while (ok && rb->read_line(in, line, sizeof line) > 0) {
+        char *l = line;
+        if (first && (unsigned char)l[0] == 0xef && (unsigned char)l[1] == 0xbb && (unsigned char)l[2] == 0xbf) l += 3;
+        first = false;
+        if (!utf8) {
+            *rb->iso_decode((unsigned char *)l, (unsigned char *)dec, -1, MIN((int)rb->strlen(l), (int)(sizeof dec - 1) / 3)) = 0;
+            l = dec;
+        }
+        int n = rb->strlen(l);
+        while (n && (l[n - 1] == ' ' || l[n - 1] == '\t')) l[--n] = 0;
+        while (*l == ' ' || *l == '\t') l++;
+        if (!*l) continue;
+        if (*l == '#') {
+            if (!rb->strncasecmp(l, "#EXTINF:", 8)) {        /* it goes with the next song */
+                if (have_info) ok = pl_put(out, info, "");
+                rb->strlcpy(info, l, sizeof info);
+                have_info = true;
+            } else ok = pl_put(out, l, "");
+            continue;
+        }
+        line_path(l, dir, abs, sizeof abs);
+        int g = mode == PW_CLEAN && PW.ngone ? redir_find(PW.gone, PW.ngone, abs) : -1;
+        int t = g >= 0 ? PW.gone[g].to : track_of_path(abs);
+        if (t < 0 && g < 0 && have_info) t = track_by_info(info + 8);
+        bool drop = (g >= 0 && t < 0) || (t >= 0 && mode == PW_REMOVE && listed++ == PW.skip);
+        if (drop) { PW.changed++; have_info = false; continue; }
+        if (t >= 0) {
+            if (mode == PW_LOAD && plc_n < plc_cap) plc[plc_n++] = t;
+            PW.songs++;
+        }
+        if (g >= 0) {                                       /* the copy that's still here */
+            int w = pl_put_song(out, t);
+            ok = w >= 0; PW.changed++;
+            if (!w) PW.songs--;
+        }
+        else {
+            if (have_info) ok = pl_put(out, info, "");
+            if (ok) ok = pl_put(out, l, "");
+        }
+        have_info = false;
+        if ((PW.songs & 63) == 63) rb->yield();
+    }
+    if (ok && have_info) ok = pl_put(out, info, "");
+    rb->close(in);
+    path_done();
+    if (out < 0) return true;
+    rb->close(out);
+    if (ok && (PW.changed || mode == PW_CONVERT)) {
+        /* swap it in: the old file goes, and the new one takes its name (as .m3u8) */
+        ok = rb->remove(src) >= 0 || !rb->file_exists(src);
+        if (ok) {
+            pls[p].kind = PK_M3U8;
+            pl_file(p, src, sizeof src, "");
+            ok = rb->rename(tmp, src) >= 0;
+        }
+        if (!ok) TRACE("playlist swap failed %s", src);
+        return ok;
+    }
+    rb->remove(tmp);
+    return ok;
+}
+
+/* ---- the list */
+
+/* iTunes': mhbd > mhsd (type 2) > mhlp > mhyp, less the master playlist (the
+ * whole library) and podcasts */
+static void itunes_playlists(void)
+{
+    int fd = rb->open(ITDB_FILE, O_RDONLY);
+    if (fd < 0) return;
+    static char name[256];
+    rd_open(fd, 0, BIG);
+    if (rd_tag("mhbd")) {
+        uint32_t hl = rd_le(4); rd_skip(12); uint32_t nch = rd_le(4);
+        long pos = hl;
+        for (uint32_t c = 0; c < nch; c++) {
+            rd_at(pos);
+            if (!rd_tag("mhsd")) break;
+            uint32_t shl = rd_le(4), stotal = rd_le(4), type = rd_le(4);
+            if (type == 2) {
+                rd_at(pos + shl);
+                if (!rd_tag("mhlp")) break;
+                uint32_t lhl = rd_le(4), n = rd_le(4);
+                long p = pos + shl + lhl, end = pos + stotal;
+                for (uint32_t j = 0; j < n && npl < MAX_PL; j++) {
+                    if (p + 48 > end) break;
+                    rd_at(p);
+                    if (!rd_tag("mhyp")) break;
+                    uint32_t yhl = rd_le(4), ytot = rd_le(4), nmhod = rd_le(4), nmhip = rd_le(4);
+                    int master = rd_byte();
+                    rd_at(p + 42);
+                    int podcast = rd_le(2);
+                    if (yhl < 48 || ytot < yhl || p + (long)ytot > end) break;
+                    long yend = p + ytot, q = p + yhl;
+                    name[0] = 0;
+                    for (uint32_t k = 0; k < nmhod && q + 24 <= yend; k++) {
+                        rd_at(q);
+                        if (!rd_tag("mhod")) break;
+                        rd_le(4);
+                        uint32_t mtot = rd_le(4), mtype = rd_le(4);
+                        if (mtype == 1) itdb_string(q, name, sizeof name);
+                        if (mtot < 24) break;
+                        q += mtot;
+                    }
+                    int off = !master && !podcast && name[0] ? pl_add_name(name) : -1;
+                    if (off >= 0) {
+                        int size = 0;
+                        long r = q;
+                        for (uint32_t i = 0; i < nmhip; i++) {
+                            uint32_t tid;
+                            long span = mhip_span(r, yend, &tid);
+                            if (span < 0) break;
+                            if (track_of_tid(tid) >= 0) size++;
+                            r += span;
+                        }
+                        pls[npl++] = (struct pl){ (uint16_t)off, pl_next_uid(), PK_ITUNES, q, yend, nmhip, size };
+                    }
+                    p = yend;
+                    rb->yield();
+                }
+            }
+            if (!stotal) break;
+            pos += stotal;
+        }
+    }
+    rb->close(fd);
+}
+
+static void itunes_songs(int p)
+{
+    plc_n = 0;
+    int fd = rb->open(ITDB_FILE, O_RDONLY);
+    if (fd < 0) return;
+    rd_open(fd, 0, BIG);
+    long r = pls[p].at;
+    for (int i = 0; i < pls[p].listed; i++) {
+        uint32_t tid;
+        long span = mhip_span(r, pls[p].end, &tid);
+        if (span < 0) break;
+        int t = track_of_tid(tid);
+        if (t >= 0 && plc_n < plc_cap) plc[plc_n++] = t;
+        r += span;
+    }
+    rb->close(fd);
+}
+
+/* Yours: the folder's .m3u8 and .m3u files (if both are there by one name,
+ * the .m3u8). A rewrite the iPod went off in the middle of is finished. */
+static void file_playlists(const struct redir *gone, int ngone)
+{
+    static char name[MAX_PATH], a[MAX_PATH], b[MAX_PATH];
+    const char *dir = pl_dir();
+    int first = npl;
+    for (int pass = 0; pass < 2; pass++) {
+        DIR *d = rb->opendir(dir);
+        if (!d) return;
+        struct dirent *e;
+        int fixes = 0;
+        while ((e = rb->readdir(d)) != NULL) {
+            struct dirinfo info = rb->dir_get_info(d, e);
+            if (info.attribute & ATTR_DIRECTORY) continue;
+            rb->strlcpy(name, (const char *)e->d_name, sizeof name);
+            int len = rb->strlen(name), sl = sizeof NEW_SUFFIX - 1;
+            if (pass == 0) {
+                if (len > sl && !rb->strcasecmp(name + len - sl, NEW_SUFFIX)) fixes++;
+                continue;
+            }
+            char *dot = rb->strrchr(name, '.');
+            if (!dot || dot == name) continue;
+            int kind = !rb->strcasecmp(dot, ".m3u8") ? PK_M3U8 : !rb->strcasecmp(dot, ".m3u") ? PK_M3U : -1;
+            if (kind < 0) continue;
+            *dot = 0;
+            int same = pl_named(name, 1);
+            if (same >= 0) {                          /* Foo.m3u and Foo.m3u8 */
+                if (kind == PK_M3U8) pls[same].kind = PK_M3U8;
+                continue;
+            }
+            if (npl >= MAX_PL) break;
+            int off = pl_add_name(name);
+            if (off < 0) break;
+            pls[npl++] = (struct pl){ (uint16_t)off, pl_next_uid(), (uint8_t)kind, 0, 0, 0, 0 };
+        }
+        rb->closedir(d);
+        if (pass == 0 && fixes) {
+            /* finish rewrites: the new file stands if the old one's gone */
+            d = rb->opendir(dir);
+            while (d && (e = rb->readdir(d)) != NULL) {
+                rb->strlcpy(name, (const char *)e->d_name, sizeof name);
+                int len = rb->strlen(name), sl = sizeof NEW_SUFFIX - 1;
+                if (len <= sl || rb->strcasecmp(name + len - sl, NEW_SUFFIX)) continue;
+                rb->snprintf(a, sizeof a, "%s/%s", dir, name);
+                rb->strlcpy(b, a, sizeof b);
+                b[rb->strlen(b) - sl] = 0;
+                if (rb->file_exists(b)) rb->remove(a); else rb->rename(a, b);
+                TRACE("playlist recovered %s", b);
+            }
+            if (d) rb->closedir(d);
+        }
+    }
+    /* how many of each one's songs are in the library; deleted ones go */
+    for (int p = first; p < npl; p++) {
+        PW.gone = gone; PW.ngone = ngone;
+        if (!pl_pass(p, gone ? PW_CLEAN : PW_COUNT)) TRACE("playlist unreadable %s", pl_names + pls[p].name);
+        pls[p].size = PW.songs;
+        if (PW.changed) TRACE("playlist %s changed=%d", pl_names + pls[p].name, PW.changed);
+    }
+}
+
+/* All of them, afresh: at the start, and after songs are deleted (pass
+ * them, to take them out of yours as well) */
+static void playlists_scan(const struct redir *gone, int ngone)
+{
+    npl = 0; pl_names_used = 0; plc_uid = 0;
+    itunes_playlists();
+    int it = npl;
+    file_playlists(gone, ngone);
+    pl_sort();
+    TRACE("playlists itunes=%d own=%d", it, npl - it);
+    (void)it;
+}
+
+int lib_playlists(void)           { return npl; }
+const char *lib_playlist(int p)   { return p >= 0 && p < npl ? pl_names + pls[p].name : ""; }
+int lib_playlist_own(int p)       { return p >= 0 && p < npl && pls[p].kind != PK_ITUNES; }
+int lib_playlist_size(int p)      { return p >= 0 && p < npl ? pls[p].size : 0; }
+
+const int *lib_playlist_songs(int p, int *n)
+{
+    static int none[1];
+    *n = 0;
+    if (p < 0 || p >= npl || !plc) return plc ? plc : none;
+    if (plc_uid != pls[p].uid) {
+        plc_uid = pls[p].uid;
+        if (pls[p].kind == PK_ITUNES) itunes_songs(p);
+        else if (!pl_pass(p, PW_LOAD)) plc_n = 0;
+        if (plc_n == plc_cap && pls[p].size > plc_cap) orbit_hint("Long playlist: showing the first part");
+        TRACE("playlist load %s n=%d", pl_names + pls[p].name, plc_n);
+    }
+    *n = plc_n;
+    return plc;
+}
+
+/* a name that can be a file's */
+static bool pl_name_ok(const char *name)
+{
+    if (!*name || *name == '.') return false;
+    for (const char *c = name; *c; c++) if (rb->strchr("/\\:*?\"<>|", *c)) return false;
+    return true;
+}
+
+int lib_playlist_new(const char *name)
+{
+    static char path[MAX_PATH];
+    if (!pl_name_ok(name)) { orbit_hint("That name can't be used"); return -1; }
+    if (pl_named(name, -1) >= 0) { orbit_hint("There's one called that already"); return -1; }
+    int off = npl < MAX_PL ? pl_add_name(name) : -1;
+    if (off < 0) { orbit_hint("No room for more playlists"); return -1; }
+    pls[npl] = (struct pl){ (uint16_t)off, pl_next_uid(), PK_M3U8, 0, 0, 0, 0 };
+    pl_file(npl, path, sizeof path, "");
+    int fd = -1;
+    if (!rb->file_exists(path)) {
+        rb->mkdir(pl_dir());
+        fd = rb->open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    }
+    if (fd < 0 || rb->write(fd, "#EXTM3U\n", 8) != 8) {
+        if (fd >= 0) { rb->close(fd); rb->remove(path); }
+        pl_names_used = off;
+        orbit_hint(fd < 0 && rb->file_exists(path) ? "There's one called that already" : "Couldn't make the playlist");
+        return -1;
+    }
+    rb->close(fd);
+    int uid = pls[npl].uid;
+    npl++;
+    pl_sort();
+    TRACE("playlist new %s", name);
+    return pl_of_uid(uid);
+}
+
+int lib_playlist_add(int p, const int *ids, int n)
+{
+    static char path[MAX_PATH];
+    if (!lib_playlist_own(p)) return -1;
+    if (pls[p].kind == PK_M3U && !pl_pass(p, PW_CONVERT)) { orbit_hint("Couldn't change the playlist"); return -1; }
+    pl_file(p, path, sizeof path, "");
+    int fd = rb->open(path, O_RDWR);
+    if (fd < 0) { orbit_hint("Couldn't change the playlist"); return -1; }
+    /* after the last line, which may not have ended */
+    char last = '\n';
+    long size = rb->lseek(fd, 0, SEEK_END);
+    if (size > 0) { rb->lseek(fd, size - 1, SEEK_SET); if (rb->read(fd, &last, 1) != 1) last = '\n'; }
+    rb->lseek(fd, 0, SEEK_END);
+    bool ok = last == '\n' || rb->write(fd, "\n", 1) == 1;
+    int got = 0;
+    bool cached = plc_uid == pls[p].uid;
+    for (int i = 0; i < n && ok; i++) {
+        int t = ids[i];
+        if (t < 0 || t >= ntrk) continue;
+        int w = pl_put_song(fd, t);
+        if (w < 0) { ok = false; break; }
+        if (!w) continue;
+        if (cached && plc_n < plc_cap) plc[plc_n++] = t;
+        got++;
+        if ((i & 31) == 31) rb->yield();
+    }
+    path_done();
+    rb->close(fd);
+    pls[p].size += got;
+    TRACE("playlist add %s n=%d ok=%d", pl_names + pls[p].name, got, ok);
+    if (!ok && !got) { orbit_hint("Couldn't change the playlist"); return -1; }
+    return got;
+}
+
+int lib_playlist_remove(int p, int i)
+{
+    if (!lib_playlist_own(p) || i < 0) return -1;
+    PW.skip = i;
+    if (!pl_pass(p, PW_REMOVE) || !PW.changed) { orbit_hint("Couldn't change the playlist"); return -1; }
+    pls[p].size = PW.songs;
+    if (plc_uid == pls[p].uid && i < plc_n) {
+        rb->memmove(plc + i, plc + i + 1, (plc_n - i - 1) * sizeof *plc);
+        plc_n--;
+    }
+    TRACE("playlist remove %s i=%d size=%d", pl_names + pls[p].name, i, (int)pls[p].size);
+    return 0;
+}
+
+int lib_playlist_rename(int p, const char *name)
+{
+    static char from[MAX_PATH], to[MAX_PATH], via[MAX_PATH];
+    if (!lib_playlist_own(p)) return -1;
+    if (!pl_name_ok(name)) { orbit_hint("That name can't be used"); return -1; }
+    int other = pl_named(name, -1);
+    if (other >= 0 && other != p) { orbit_hint("There's one called that already"); return -1; }
+    if (!rb->strcmp(name, pl_names + pls[p].name)) return p;
+    int old = pls[p].name, len = rb->strlen(name) + 1;
+    if (pl_names_used - (int)rb->strlen(pl_names + old) - 1 + len > PL_NAMES) { orbit_hint("No room for a longer name"); return -1; }
+    pl_file(p, from, sizeof from, "");
+    rb->snprintf(to, sizeof to, "%s/%s.%s", pl_dir(), name, pls[p].kind == PK_M3U ? "m3u" : "m3u8");
+    bool ok;
+    if (other == p) {                          /* only the capitals change: by way of another name */
+        rb->snprintf(via, sizeof via, "%s" NEW_SUFFIX, from);
+        ok = rb->rename(from, via) >= 0;
+        if (ok && !(ok = rb->rename(via, to) >= 0)) rb->rename(via, from);
+    } else
+        ok = !rb->file_exists(to) && rb->rename(from, to) >= 0;
+    if (!ok) { orbit_hint("Couldn't rename it"); return -1; }
+    int uid = pls[p].uid;
+    pl_drop_name(old);
+    pls[p].name = (uint16_t)pl_add_name(name);
+    pl_sort();
+    TRACE("playlist rename %s", name);
+    return pl_of_uid(uid);
+}
+
+int lib_playlist_delete(int p)
+{
+    static char path[MAX_PATH];
+    if (!lib_playlist_own(p)) return -1;
+    pl_file(p, path, sizeof path, "");
+    if (rb->remove(path) < 0 && rb->file_exists(path)) { orbit_hint("Couldn't delete it"); return -1; }
+    TRACE("playlist delete %s", pl_names + pls[p].name);
+    if (plc_uid == pls[p].uid) plc_uid = 0;
+    pl_drop_name(pls[p].name);
+    rb->memmove(pls + p, pls + p + 1, (npl - p - 1) * sizeof *pls);
+    npl--;
+    return 0;
 }
 
 /* ------------------------------------------------------------------ main */
@@ -3069,8 +4102,18 @@ static void hold_play_off(bool off)
 #endif
 }
 
+/* ORBIT's mark on black, with msg under it, on the screen now */
+static void show_splash(const char *msg)
+{
+    orbit_splash(msg);
+    if (!fb_is_lcd) rb->lcd_bitmap((const fb_data *)fb, 0, 0, LCD_WIDTH, LCD_HEIGHT);
+    rb->lcd_update();
+    TRACE("splash %s", msg);
+}
+
 static void cleanup(void)
 {
+    spk_stop();
     TRACE("exit");
     trace_close();
     boost(false);
@@ -3106,9 +4149,10 @@ enum plugin_status plugin_start(const void *parameter)
     pool = rb->plugin_get_buffer(&size);
 #ifdef SIMULATOR
     /* The simulator loads ORBIT's code outside the plugin buffer; on the iPod
-     * code and statics come out of it first (234 KB, the largest of the three
-     * builds, measured with arm-elf-eabi-size). Test with what the iPod has. */
-    if (size > PLUGIN_BUFFER_SIZE - 240 * 1024) size = PLUGIN_BUFFER_SIZE - 240 * 1024;
+     * code and statics come out of it first (219 KB, the largest of the three
+     * builds, measured with arm-elf-eabi-size). Test with what the iPod has,
+     * or a little less. */
+    if (size > PLUGIN_BUFFER_SIZE - 224 * 1024) size = PLUGIN_BUFFER_SIZE - 224 * 1024;
 #endif
     pool_left = size;
 
@@ -3140,10 +4184,14 @@ enum plugin_status plugin_start(const void *parameter)
     alb = take(maxalb * sizeof *alb);
     art_state = take(maxalb);
     if (!decode_buf || !art_px[ART_SLOTS - 1] || !art_state) { rb->splash(HZ * 2, "ORBIT: not enough memory"); return PLUGIN_ERROR; }
-    /* split the rest: per track a 16 B record, 4 B of queue (8 B on 3.15,
-     * where ORBIT keeps the shuffled order too), ~36 B of title */
-    maxtrk = MIN(ORBIT_MAX_TRACKS, (int)(pool_left / (OLD_API ? 60 : 56)));
+    /* split the rest: per track a 16 B record, 2 B to find it by its file,
+     * 4 B for its iTunes id, 4 B of queue (8 B on 3.15, where ORBIT keeps
+     * the shuffled order too), and in the string space ~36 B of title and
+     * 4 B for a playlist that lists it */
+    maxtrk = MIN(ORBIT_MAX_TRACKS, (int)(pool_left / (OLD_API ? 70 : 66)));
     trk = take(maxtrk * sizeof *trk);
+    by_path = take(maxtrk * sizeof *by_path);
+    tid_of = take(maxtrk * sizeof *tid_of);
     qbuf = take(maxtrk * sizeof(int) + maxalb * sizeof(struct alb));
 #if OLD_API
     q_orig = qbuf;                         /* qbuf is free once the library is sorted */
@@ -3152,7 +4200,8 @@ enum plugin_status plugin_start(const void *parameter)
 #endif
     str_max = pool_left > 16 ? pool_left - 16 : 0;
     str = take(str_max);
-    if (!trk || !qbuf || !str) { rb->splash(HZ * 2, "ORBIT: not enough memory"); return PLUGIN_ERROR; }
+    if (!trk || !by_path || !tid_of || !qbuf || !str) { rb->splash(HZ * 2, "ORBIT: not enough memory"); return PLUGIN_ERROR; }
+    show_splash("");                            /* as ORBIT's Rockbox shows from power-on */
     trace_open();
     TRACE("start api=%d maxtrk=%d", PLUGIN_API_VERSION, maxtrk);
     rb->memset(art_state, 0, maxalb);
@@ -3182,7 +4231,7 @@ enum plugin_status plugin_start(const void *parameter)
         have_db = rb->file_exists(dbfile);
         if (!have_db || *rb->current_tick - t0 > 20 * HZ) break;
         if (!said && *rb->current_tick - t0 > HZ / 2) {
-            rb->splash(0, "Opening your library… Press MENU to leave.");
+            show_splash("Opening your library…");
             said = true;
         }
         long b = rb->button_get_w_tmo(HZ / 5);
@@ -3202,7 +4251,16 @@ enum plugin_status plugin_start(const void *parameter)
                            "General Settings > Database > Initialize Now");
     else {
         build_library();
+        paths_index();
         ipod_scan();
+        playlists_scan(NULL, 0);
+    }
+    /* what's left of the string space holds a playlist's songs */
+    {
+        size_t used = (str_used + 3) & ~3u;
+        plc = (int *)(str + used);
+        plc_cap = used < str_max ? (str_max - used) / sizeof *plc : 0;
+        TRACE("playlist room=%d", plc_cap);
     }
     TRACE("lib tracks=%d albums=%d artists=%d truncated=%d", ntrk, nalb, nart, lib_truncated);
     /* stopped, with somewhere to carry on from: load that playlist now, as
@@ -3220,8 +4278,12 @@ enum plugin_status plugin_start(const void *parameter)
 
     wheel_events(false);
     rb->lcd_set_viewport(NULL);
+    /* ORBIT's own settings; the speaker's first, as orbit_init asks for it */
+    bool have_prefs = prefs_read() && prefs.prefs;
+    if (have_prefs) spk_mode = (int)(prefs.prefs >> 12 & 3) % 3;
+    TRACE("eq now=%d speaker=%d", plat_eq(-1), spk_mode);
     orbit_init();
-    if (prefs_read() && prefs.prefs) orbit_set_prefs(prefs.prefs);
+    if (have_prefs) orbit_set_prefs(prefs.prefs);
     orbit_hint(lib_truncated ? "Library too big: showing the first part" : "Hold MENU to leave Orbit");
 
     int prev_keys = 0, prev_hold = -1, last_wheel = -1;
@@ -3231,6 +4293,7 @@ enum plugin_status plugin_start(const void *parameter)
 
         long ev;
         while ((ev = rb->button_get(false)) != BUTTON_NONE) {
+            if (ev == SYS_USB_CONNECTED || ev == SYS_POWEROFF) spk_stop();   /* the clicker's let go first */
             if (rb->default_event_handler(ev) == SYS_USB_CONNECTED) return usb_done();
 #ifndef HAVE_WHEEL_POSITION
             if (!(ev & BUTTON_REL) && (ev & (BUTTON_SCROLL_FWD | BUTTON_SCROLL_BACK))) {
@@ -3279,11 +4342,16 @@ enum plugin_status plugin_start(const void *parameter)
         boost(now - active_at < HZ);
 
         orbit_frame(MS(now));
+        spk_update();
 #ifdef SIMULATOR
         {   /* where the UI is, for the automated tests */
             static char last_where[96];
             const char *w = orbit_where();
             if (rb->strcmp(w, last_where)) { rb->strlcpy(last_where, w, sizeof last_where); TRACE("ui %s", w); }
+            static int last_toast;
+            const char *tm_;
+            int tn = orbit_toast(&tm_);
+            if (tn != last_toast) { last_toast = tn; TRACE("toast %s", tm_); }
         }
 #endif
         if (rb->is_backlight_on(true)) {

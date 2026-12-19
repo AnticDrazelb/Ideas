@@ -19,6 +19,14 @@ void gfx_translate(int dx, int dy) { G.ox += dx; G.oy += dy; }
 /* one divide here instead of two per text pixel: the CPU has no divider */
 void gfx_fade_x(int x0, int x1, int w) { G.fx0 = x0 + G.ox; G.fx1 = x1 + G.ox; G.fw = w; G.fmul = w ? (32 << 8) / w : 0; }
 
+uint16_t *gfx_row(int y, int *x0, int *x1)
+{
+    int yy = y + G.oy;
+    if (yy < G.y0 || yy >= G.y1) return 0;
+    *x0 = MAX(0, G.x0 - G.ox); *x1 = MIN(LCD_W, G.x1 - G.ox);
+    return *x1 > *x0 ? fb + yy * LCD_W + G.ox : 0;
+}
+
 void gfx_clip(int x, int y, int w, int h)
 {
     x += G.ox; y += G.oy;

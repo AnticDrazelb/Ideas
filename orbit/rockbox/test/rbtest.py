@@ -42,6 +42,23 @@ name: ORBIT
 # version maps the same way (Return, Escape and Space differ between them).
 SELECT, MENU, PLAY, PREV, NEXT, FWD, BACK = "KP_5", "KP_Decimal", "KP_Add", "KP_4", "KP_6", "KP_2", "KP_8"
 
+# the characters a playlist's name is typed with (ui.c): Done, then these
+RING = "\1ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789&-'"
+NOW = r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$"
+
+
+def eq_presets():
+    """ORBIT's EQ presets from src/eqpresets.h: names, and each one's
+    Rockbox settings ([[cutoff, q, gain] x 10], precut)"""
+    h = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src", "eqpresets.h")).read()
+    block = h[h.index("eq_names[EQ_PRESETS]"):]
+    names = re.findall(r'^\s+"(.*)",$', block[:block.index("};")], re.M)
+    sets = []
+    for ln in h[h.index("eq_settings[EQ_PRESETS]"):].splitlines()[1:len(names) + 1]:
+        nums = [int(x) for x in re.findall(r"-?\d+", ln.split("/*")[0])]
+        sets.append(([nums[i:i + 3] for i in range(0, 30, 3)], nums[30]))
+    return names, sets
+
 
 class Fail(Exception):
     pass
@@ -61,7 +78,7 @@ class Sim:
 
     # ------------------------------------------------------------ the disk
     def prepare(self, music, dbtool):
-        for top in ("Music", "iPod_Control"):
+        for top in ("Music", "iPod_Control", "Playlists"):
             shutil.rmtree(os.path.join(self.disk, top), ignore_errors=True)
             if os.path.isdir(os.path.join(music, top)):
                 shutil.copytree(os.path.join(music, top), os.path.join(self.disk, top))
@@ -320,6 +337,32 @@ class Sim:
                 if self.where() == w:
                     break
         return out
+
+    def ring_to(self, i):
+        """typing a name: turn the wheel to the ring's i-th character"""
+        for _ in range(len(RING) + 10):
+            w = self.where()
+            if w and w[1] == i:
+                return
+            self.key(self.down_key if w and w[1] < i else self.up_key, gap=0.3)
+        raise Fail("couldn't turn to %r (at %r)" % (RING[i], self.where()))
+
+    def type_name(self, text):
+        """type text on the ring (each character with the centre button),
+        then Done. Returns the name as it read after each character, and
+        the trace index before Done"""
+        typed = []
+        for ch in text:
+            self.ring_to(RING.index(ch.upper()))
+            n = self.mark()
+            self.key(SELECT, gap=0.2)
+            self.wait(r"^ui ", n, 2)
+            time.sleep(0.2)
+            typed.append(self.where()[2])
+        self.ring_to(0)
+        n = self.mark()
+        self.key(SELECT, gap=0.8)
+        return typed, n
 
     def exited(self, secs):
         """did the simulator quit by itself (the iPod switching off)?"""
@@ -759,7 +802,8 @@ def run(simdir, dbtool, lib, out, big=None):
         sim.lcd("15-options")
         opts = sim.labels()
         rep.check("a song's options (no Go to Album: it's the album on screen)",
-                  opts == ["Play Next", "Add to Up Next", "Go to Artist", "Delete Song…", "Sleep Timer", "Switch Off"],
+                  opts == ["Play Next", "Add to Up Next", "Add to Playlist…", "Go to Artist", "Delete Song…",
+                           "Sleep Timer", "Switch Off"],
                   opts)
         sim.key(MENU, gap=0.6)
         w = sim.where()
@@ -882,6 +926,224 @@ def run(simdir, dbtool, lib, out, big=None):
         sim.key(SELECT, gap=0.8)
         sim.wait(r"^shuffle on=0$", n, 3)
 
+        # ---------------------------------------------------- playlists
+        pldir = os.path.join(sim.disk, "Playlists")
+        plf = lambda name: os.path.join(pldir, name)
+        ptext = lambda name: (open(plf(name), "rb").read().decode("utf-8", "replace")
+                              if os.path.exists(plf(name)) else None)
+        lists = ["New Playlist…", "Late Night", "Mac Mix", "Road Trip"]
+        sim.back_home()
+        ps = sim.last(r"^playlists itunes=(\d+) own=(\d+)")
+        sim.open("Playlists")
+        pls = sim.labels()
+        rep.check("Playlists: iTunes' own (Road Trip) and the files in /Playlists, by name",
+                  ps and ps.groups() == ("1", "2") and pls == lists, "%s / %s" % (ps and ps.group(0), pls))
+        sim.lcd("20-playlists")
+        want = dict(exp["playlists"], **{"Road Trip": exp["road_trip"]})
+        how = {"Late Night": " (UTF-8 with a BOM and Windows line ends; a file that isn't there left out)",
+               "Mac Mix": " (an .m3u: a Mac's /Volumes path, a relative one, a PC's, a file:// URL, "
+                          "and a song found by its #EXTINF line)",
+               "Road Trip": " (iTunes')"}
+        for name in ("Late Night", "Mac Mix", "Road Trip"):
+            n = sim.open(name)
+            ld = sim.wait(r"^playlist load %s n=(\d+)" % re.escape(name), n, 5)
+            got = sim.labels()
+            rep.check("%s: its songs, in order%s" % (name, how[name]),
+                      ld and int(ld.group(1)) == len(want[name]) and got == want[name], got)
+            if name == "Road Trip":
+                sim.lcd("21-playlist")
+                break
+            sim.key(MENU, gap=0.6)
+
+        # play it, then Up Next: what's still to come
+        sim.select_row("Mooring", up_first=True)
+        n = sim.mark()
+        sim.key(SELECT, gap=0.8)
+        m = sim.wait(NOW, n, 10)
+        rep.check("play a playlist from its first song", m and m.groups() == ("0", "5", "Mooring"), m and m.group(0))
+        sim.act(PLAY, r"^toggle playing=0")
+        sim.option("Up Next")                           # hold ⏯ in Now Playing
+        w = sim.where()
+        up = sim.labels()
+        rep.check("Up Next (in Now Playing's options): the songs still to come",
+                  w and w[0] == "Up Next" and up == exp["road_trip"][1:], up)
+        sim.lcd("22-up-next")
+        sim.select_row("Prairie", up_first=True)
+        n = sim.option("Remove from Up Next")
+        r = sim.wait(r"^upnext remove i=(\d+) dropped=(-?\d+)", n, 10)
+        q = sim.wait(r"^queue without one n=(\d+) at=(-?\d+) playing=(\d)", n, 1)
+        time.sleep(0.5)
+        w = sim.where()
+        up = sim.labels()
+        rep.check("Remove from Up Next: just that song goes",
+                  r and r.groups() == ("2", "1") and q and q.groups()[:2] == ("4", "0") and w and w[0] == "Up Next"
+                  and up == ["Tide Table", "Barometer", "Blank Road"], "%s / %s / %s" % (r and r.group(0), q and q.group(0), up))
+        sim.select_row("Barometer", up_first=True)
+        n = sim.mark()
+        sim.key(SELECT, gap=1.0)
+        u = sim.wait(r"^upnext play i=(\d+)", n, 3)
+        m = sim.wait(NOW, n, 10)
+        time.sleep(0.5)
+        w = sim.where()
+        rep.check("choosing a song in Up Next plays it, in Now Playing",
+                  u and u.group(1) == "1" and m and m.groups() == ("2", "4", "Barometer") and w and w[3] == 1,
+                  "%s / %s" % (m and m.group(0), w))
+        sim.act(PLAY, r"^toggle playing=0")
+        sim.option("Up Next")
+        sim.select_row("Blank Road")
+        n = sim.option("Clear Up Next")
+        c = sim.wait(r"^upnext clear dropped=(-?\d+)", n, 10)
+        q = sim.wait(r"^queue without upnext n=(\d+) at=(-?\d+)", n, 1)
+        time.sleep(0.5)
+        sim.option("Up Next")
+        w = sim.where()
+        now = sim.last(NOW)
+        rep.check("Clear Up Next: nothing more to come, and the song stays",
+                  c and c.group(1) == "1" and q and q.groups() == ("3", "2") and w and w[0] == "Up Next"
+                  and w[2] == "" and now and now.group(3) == "Barometer",
+                  "%s / %s / %s" % (c and c.group(0), q and q.group(0), w))
+        sim.key(MENU, gap=0.6)
+
+        # a playlist of your own
+        sim.back_home()
+        sim.open("Playlists")
+        sim.select_row("New Playlist…", up_first=True)
+        sim.key(SELECT, gap=0.8)
+        w0 = sim.where()
+        sim.lcd("23-new-playlist")
+        typed, n = sim.type_name("")
+        nw = sim.wait(r"^playlist new (.*)$", n, 5)
+        t = sim.wait(r"^toast (.*)$", n, 2)
+        time.sleep(0.5)
+        w = sim.where()
+        rep.check("New Playlist…, then Done: it's Playlist 1, an empty file, opened",
+                  w0 and w0[:2] == ("New Playlist", 1) and nw and nw.group(1) == "Playlist 1"
+                  and ptext("Playlist 1.m3u8") == "#EXTM3U\n" and w and w[0] == "Playlist 1"
+                  and t and t.group(1) == "Hold play on a song to add it", "%s / %s / %s" % (w0, nw and nw.group(0), w))
+        sim.back_home()
+        sim.open("Albums")
+        sim.open("Night Ferry")
+        sim.select_row("Harbour Lights")
+        sim.option("Add to Playlist…")
+        to = sim.labels()
+        n = sim.open("Playlist 1")
+        a1 = sim.wait(r"^playlist add Playlist 1 n=(\d+) ok=(\d)", n, 5)
+        t1 = sim.wait(r"^toast (.*)$", n, 2)
+        time.sleep(0.4)
+        w1 = sim.where()
+        sim.key(MENU, gap=0.8)                          # back to the albums
+        sim.select_row("Glasshouse")
+        sim.option("Add to Playlist…")
+        n = sim.open("Playlist 1")
+        a2 = sim.wait(r"^playlist add Playlist 1 n=(\d+) ok=(\d)", n, 5)
+        t2 = sim.wait(r"^toast (.*)$", n, 2)
+        rep.check("Add to Playlist… (a new one, or one made on the iPod; not iTunes'): a song, then an album",
+                  to == ["New Playlist…", "Late Night", "Mac Mix", "Playlist 1"]
+                  and a1 and a1.groups() == ("1", "1") and t1 and t1.group(1) == "Added to Playlist 1"
+                  and w1 and w1[0] == "Night Ferry" and a2 and a2.groups() == ("3", "1")
+                  and t2 and t2.group(1) == "3 songs added to Playlist 1",
+                  "%s / %s / %s" % (to, t1 and t1.group(1), t2 and t2.group(1)))
+
+        def entries(text):
+            """a playlist file's songs: (#EXTINF line or None, path)"""
+            out, info = [], None
+            for ln in (text or "").splitlines():
+                if ln.startswith("#EXTINF:"):
+                    info = ln
+                elif ln and not ln.startswith("#"):
+                    out.append((info, ln))
+                    info = None
+            return out
+
+        def as_orbit_writes(text, songs):
+            """each entry is ORBIT's #EXTINF (length, artist - title) and the song's file"""
+            es = entries(text)
+            return len(es) == len(songs) and all(
+                i and re.match(r"^#EXTINF:\d+,%s - %s$" % (re.escape(a), re.escape(t)), i)
+                and os.path.exists(os.path.join(sim.disk, p.lstrip("/"))) and t in p
+                for (i, p), (a, t) in zip(es, songs))
+
+        night_artist = next(a for a in exp["albums"] if a["album"] == "Night Ferry")["artist"]
+        mine = [(night_artist, "Harbour Lights"), ("Mara Vey", "Mirrors"), ("Mara Vey", "Condensation"),
+                ("Mara Vey", "Pane")]
+        sim.back_home()
+        sim.open("Playlists")
+        sim.open("Playlist 1")
+        got = sim.labels()
+        txt = ptext("Playlist 1.m3u8")
+        rep.check("it has them, and its file lists each with its #EXTINF line",
+                  got == [x[1] for x in mine] and txt.startswith("#EXTM3U\n") and as_orbit_writes(txt, mine),
+                  "%s / %r" % (got, txt))
+        sim.select_row("Mirrors", up_first=True)
+        n = sim.option("Remove from Playlist")
+        rm = sim.wait(r"^playlist remove Playlist 1 i=(\d+) size=(\d+)", n, 5)
+        time.sleep(0.4)
+        got = sim.labels()
+        txt = ptext("Playlist 1.m3u8")
+        del mine[1]
+        rep.check("Remove from Playlist", rm and rm.groups() == ("1", "3") and got == [x[1] for x in mine]
+                  and as_orbit_writes(txt, mine) and "Mirrors" not in txt, "%s / %r" % (got, txt))
+        sim.key(MENU, gap=0.6)                          # to the playlists
+        sim.select_row("Playlist 1")
+        sim.option("Rename…")
+        w0 = sim.where()
+        typed, n = sim.type_name("Gym")
+        rn = sim.wait(r"^playlist rename (.*)$", n, 5)
+        time.sleep(0.5)
+        w = sim.where()
+        pls = sim.labels()
+        rep.check("Rename…: typed on the wheel (words start with capitals), and the file follows",
+                  w0 and w0[:2] == ("Rename", 1) and typed == ["G", "Gy", "Gym"] and rn and rn.group(1) == "Gym"
+                  and w and w[:3] == ("Playlists", 1, "Gym") and pls == ["New Playlist…", "Gym"] + lists[1:]
+                  and ptext("Gym.m3u8") == txt and not os.path.exists(plf("Playlist 1.m3u8")),
+                  "%s / %s / %s / %s" % (w0, typed, w, pls))
+
+        # adding to an .m3u makes it UTF-8, .m3u8, with every line kept
+        mac0 = open(os.path.join(lib, "Playlists", "Mac Mix.m3u"), encoding="latin-1").read().splitlines()
+        sim.back_home()
+        sim.open("Albums")
+        sim.open("Glasshouse")
+        sim.select_row("Pane")
+        sim.option("Add to Playlist…")
+        n = sim.open("Mac Mix")
+        a = sim.wait(r"^playlist add Mac Mix n=(\d+) ok=(\d)", n, 5)
+        mac = ptext("Mac Mix.m3u8")
+        rep.check("adding to an .m3u: it becomes an .m3u8, every line kept",
+                  a and a.groups() == ("1", "1") and not os.path.exists(plf("Mac Mix.m3u")) and mac
+                  and mac.splitlines()[:len(mac0)] == mac0 and mac.endswith("\n")
+                  and as_orbit_writes("\n".join(mac.splitlines()[len(mac0):]), [("Mara Vey", "Pane")]), repr(mac))
+
+        sim.back_home()
+        sim.open("Playlists")
+        sim.select_row("Gym")
+        sim.option("Delete Playlist…")
+        w0 = sim.where()
+        sim.key(FWD)
+        n = sim.mark()
+        sim.key(SELECT, gap=0.8)
+        d = sim.wait(r"^playlist delete (.*)$", n, 5)
+        time.sleep(0.4)
+        pls = sim.labels()
+        rep.check("Delete Playlist… asks first, then the file goes",
+                  w0 and w0[0] == "Delete" and w0[2] == "Cancel" and d and d.group(1) == "Gym"
+                  and not os.path.exists(plf("Gym.m3u8")) and pls == lists, "%s / %s" % (w0, pls))
+
+        sim.select_row("Late Night", up_first=True)
+        n = sim.option("Shuffle")
+        p = sim.wait(r"^play n=(\d+) .*shuffle=1", n, 5)
+        m = sim.wait(NOW, n, 10)
+        rep.check("Shuffle (in a playlist's options) plays it shuffled",
+                  p and p.group(1) == "3" and m and m.group(1) == "0" and m.group(2) == "3"
+                  and m.group(3) in exp["playlists"]["Late Night"], m and m.group(0))
+        sim.act(PLAY, r"^toggle playing=0")
+        sim.key(MENU, gap=0.6)
+        sim.back_home()
+        sim.open("Settings")
+        sim.select_row("Shuffle")
+        n = sim.mark()
+        sim.key(SELECT, gap=0.8)
+        sim.wait(r"^shuffle on=0$", n, 3)
+
         # ---------------------------------------------------- deleting a song iTunes synced
         sim.back_home()
         sim.open("Albums")
@@ -951,6 +1213,11 @@ def run(simdir, dbtool, lib, out, big=None):
                   and m2 and m2.groups() == ("0", "2", "Barn Owl")
                   and not os.path.exists(os.path.join(sim.disk, "Music", "Hollis & Pike", "Field Notes", "01 Hedgerow.mp3")),
                   "%s / %s" % (q and q.group(0), m2 and m2.group(0)))
+        late = [ln for ln in open(os.path.join(lib, "Playlists", "Late Night.m3u8"), encoding="utf-8-sig").read()
+                .splitlines() if "Hedgerow" not in ln]
+        txt = ptext("Late Night.m3u8")
+        rep.check("and your playlists without it (the file that was never there stays listed)",
+                  txt and txt.splitlines() == late and len(late) == 3, repr(txt))
 
         # ---------------------------------------------------- deleting an album
         sim.back_home()
@@ -1007,6 +1274,14 @@ def run(simdir, dbtool, lib, out, big=None):
                   d and d.groups() == ("2", "0", "0") and not it
                   and not any(os.path.exists(on_disk(x["goes"])) for x in exp["dupes"])
                   and all(os.path.exists(k) for k in kept), d and d.group(0))
+        mac1 = ptext("Mac Mix.m3u8")
+        es = entries(mac1)
+        buoy = [i for i, (_, p) in enumerate(es) if "Buoy" in p]
+        rep.check("a playlist that had a copy that went now has the one that's kept",
+                  mac1 and len(es) == 6 and buoy == [3] and es[3][1].endswith("/Saltwater Radio/03 Buoy (2).mp3")
+                  and as_orbit_writes("\n".join("%s\n%s" % e for e in es[3:4]), [("The Quiet Engines", "Buoy")])
+                  and [e for k, e in enumerate(es) if k != 3] == [e for k, e in enumerate(entries(mac)) if k != 3],
+                  repr(mac1))
         sim.select_row("Remove duplicates")
         n = sim.mark()
         sim.key(SELECT, gap=0.8)
@@ -1027,6 +1302,18 @@ def run(simdir, dbtool, lib, out, big=None):
                   dk and dk.groups() == ("6", "6") and lb and int(lb.group(1)) == exp["tracks"] - 6
                   and int(lb.group(2)) == len(exp["albums"]) - 1,
                   "%s / %s" % (dk and dk.group(0), lb and lb.group(0)))
+        sim.open("Playlists")
+        after = {"Late Night": ["Harbour Lights", "Icicle"],
+                 "Mac Mix": exp["playlists"]["Mac Mix"] + ["Pane"],
+                 "Road Trip": [t for t in exp["road_trip"] if t not in ("Barometer", "Blank Road")]}
+        got = {}
+        for name in after:
+            sim.open(name)
+            got[name] = sim.labels()
+            sim.key(MENU, gap=0.6)
+        rep.check("and the playlists show what's left (Road Trip from iTunes' list, the others from their files)",
+                  got == after, got)
+        sim.back_home()
 
         # ---------------------------------------------------- Switch Off, and opening at power-on
         sim.open("Settings")
@@ -1040,6 +1327,78 @@ def run(simdir, dbtool, lib, out, big=None):
         else:
             rep.check("3.15 can't open a plugin at power-on, so there's no such setting",
                       "Open at power-on" not in rows and "Remove duplicates" in rows, rows)
+
+        # ---------------------------------------------------- the EQ
+        eq_names, eq_sets = eq_presets()
+        sim.select_row("EQ", up_first=True)
+        sim.key(SELECT, gap=0.8)
+        eqs = sim.labels()
+        rep.check("EQ: Off, then ORBIT's presets", eqs == ["Off"] + eq_names, eqs)
+        sim.select_row("Like Beats", up_first=True)
+        sim.lcd("24-eq")
+        n = sim.mark()
+        sim.key(SELECT, gap=0.8)
+        e = sim.wait(r"^eq preset=(\d+) enabled=(\d) precut=(\d+) band0=(\d+)/(\d+)/(-?\d+) "
+                     r"band9=(\d+)/(\d+)/(-?\d+)$", n, 3)
+        t = sim.wait(r"^toast (.*)$", n, 1)
+        bands, precut = eq_sets[0]
+        rep.check("picking one sets Rockbox's own equaliser, its bands and precut, and switches it on"
+                  + (" (3.15: heard from its next start, and says so)" if api_no < 273 else " (heard at once)"),
+                  e and [int(x) for x in e.groups()] == [1, 1, precut] + bands[0] + bands[9]
+                  and (t and t.group(1) == "Heard from the next start" if api_no < 273 else not t),
+                  "%s / %s" % (e and e.group(0), t and t.group(0)))
+        sim.key(MENU, gap=0.6)
+        # ---------------------------------------------------- the clicker as a speaker
+        # (the simulator has no clicker, and its headphones are always in:
+        # this checks the music reaches it, at its rate, and when)
+        sim.back_home()
+        sim.open("Albums")
+        sim.open("Night Ferry")
+        n = sim.open(night[0])                          # 8 songs: a minute and a half of music
+        sim.wait(r"^now track=", n, 10)
+        sim.key(MENU, gap=0.6)                          # Now Playing away
+        sim.back_home()
+        sim.open("Settings")
+        sim.select_row("Speaker", up_first=True)
+        steps = []
+        for _ in range(3):                              # No headphones, Always, Off
+            n = sim.mark()
+            sim.key(SELECT, gap=0.2)
+            m = sim.wait(r"^speaker mode=(\d)", n, 3)
+            t = sim.wait(r"^toast (.*)$", n, 2)
+            on = sim.wait(r"^speaker on=1 rate=(\d+)", n, 1.5)
+            if on:
+                time.sleep(4)
+            steps.append((m and m.group(1), t and t.group(1), on and int(on.group(1)), n))
+        n = steps[2][3]
+        # It says how long it was on (Rockbox's ticks are 1/100 s), and how much
+        # music played meanwhile: without a sound card the simulator's audio
+        # runs slower than the clock, so the samples are checked against that.
+        off = sim.wait(r"^speaker on=0 fed=(\d+) ticks=(\d+) played=(\d+)", n, 3)
+        fed, secs, played = (int(off.group(1)), int(off.group(2)) / 100.0, int(off.group(3)) / 1000.0) \
+            if off else (0, 1, 1)
+        clicked = sim.wait(r"^click speaker$", n, 0)
+        rate = steps[1][2]
+        rep.check("Speaker: No headphones (not while they're in), Always (the music, mixed down to "
+                  "14.7 kHz: %.0f%% of the samples for the %.1f s of music played in %.1f s), then Off"
+                  % (100.0 * fed / ((rate or 1) * played), played, secs),
+                  [x[:3] for x in steps] == [("1", "Clicker plays without headphones", None),
+                                             ("2", "Music plays on the clicker", 14700),
+                                             ("0", "Clicker speaker off", None)]
+                  and fed and played > 1.5 and 0.85 < fed / (rate * played) < 1.15 and clicked,
+                  "%s / %s" % ([x[:3] for x in steps], off and off.group(0)))
+        sim.key(SELECT, gap=0.8)                        # No headphones
+        n = sim.mark()
+        sim.key(SELECT, gap=0.8)                        # Always: on again
+        again = sim.wait(r"^speaker on=1", n, 3)
+        sim.back_home()
+        sim.select_row("Now Playing", up_first=True)
+        sim.key(SELECT, gap=0.8)
+        n = sim.act(PLAY, r"^toggle playing=0")
+        stopped = sim.wait(r"^speaker on=0", n, 3)
+        rep.check("and it stops when the music's paused", again and stopped, stopped and stopped.group(0))
+        sim.key(MENU, gap=0.6)
+
         sim.back_home()
         sim.open("Albums")
         sim.open("Copper Sun")
@@ -1057,11 +1416,14 @@ def run(simdir, dbtool, lib, out, big=None):
         if api_no >= 273:
             st = sim.wait(r"^start api=", n, 30)
             r = sim.wait(r"^resumable index=(-?\d+) elapsed=(\d+) title=(.*)$", n, 15)
+            eqn = sim.wait(r"^eq now=(-?\d+) speaker=(\d)", n, 1)
             time.sleep(0.8)
             w = sim.where()
             rep.check("switched on again, ORBIT opens by itself, ready to carry on with the song",
                       st and r and r.group(3) == "Wire" and w and w[0] == "Orbit" and w[2] == "Now Playing",
                       "%s / %s" % (r and r.group(0), w))
+            rep.check("and the EQ is still Like Beats (Rockbox saved it), the speaker still on Always",
+                      eqn and eqn.groups() == ("1", "2"), eqn and eqn.group(0))
             sim.lcd("19-opened-at-power-on")
             n = sim.mark()
             sim.key("u", gap=2.5)                       # USB in ...
@@ -1087,8 +1449,11 @@ def run(simdir, dbtool, lib, out, big=None):
             n = sim.mark()
             sim.launch()
             r = sim.wait(r"^resumable index=(-?\d+) elapsed=(\d+) title=(.*)$", n, 15)
+            eqn = sim.wait(r"^eq now=(-?\d+) speaker=(\d)", n, 1)
             rep.check("switched on again, ORBIT is ready to carry on with the song",
                       r and r.group(3) == "Wire", r and r.group(0))
+            rep.check("and the EQ is still Like Beats (Rockbox saved it, and now plays it), the speaker on Always",
+                      eqn and eqn.groups() == ("1", "2"), eqn and eqn.group(0))
             n = sim.mark()
             sim.key("u", gap=2.5)
             sim.key("u", gap=0.5)

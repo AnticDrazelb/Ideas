@@ -2,13 +2,19 @@
 #
 #   install-orbit-windows.bat         (double-click it; it runs this)
 #   powershell -ExecutionPolicy Bypass -File install-orbit.ps1 [E:\]
+#   install-orbit-windows.bat -Boot       also swap in ORBIT's start-up screen
+#   install-orbit-windows.bat -NoBoot     leave the start-up screen alone
+#   install-orbit-windows.bat -UndoBoot   put Rockbox's own start-up back
 #
 # Rockbox only runs plugins built for its exact version, so this reads the
 # version off the plugins already on your iPod and copies the ORBIT build
 # that matches. It changes nothing else, except (if you say yes) adding ORBIT
-# to Rockbox's Shortcuts menu. Works in Windows PowerShell 5.1 and in 7.
+# to Rockbox's Shortcuts menu, and (if you say yes, and your Rockbox is one
+# ORBIT has a start-up build for) putting ORBIT's start-up screen in place of
+# the Rockbox logo. Works in Windows PowerShell 5.1 and in 7.
 
-param([string]$IPod)
+[CmdletBinding()]
+param([string]$IPod, [switch]$Boot, [switch]$NoBoot, [switch]$UndoBoot)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
@@ -34,6 +40,15 @@ function Read-RockHeader([string]$path) {
 
 function Rocks([string]$root) { Join-Path (Join-Path $root '.rockbox') 'rocks' }
 
+# put $from in $to's place (both on the iPod)
+function Replace-File([string]$from, [string]$to) {
+    if (Test-Path -LiteralPath $to) { Remove-Item -LiteralPath $to -Force }
+    Move-Item -LiteralPath $from -Destination $to
+}
+
+$bootMode = $env:ORBIT_BOOT                      # y, n or undo (set it to skip the question)
+if ($Boot) { $bootMode = 'y' } elseif ($NoBoot) { $bootMode = 'n' } elseif ($UndoBoot) { $bootMode = 'undo' }
+
 # ------------------------------------------------------------------ the iPod
 if (-not $IPod) {
     # every drive letter (ORBIT_VOLUMES: a folder of test drives instead)
@@ -55,14 +70,30 @@ if (-not $IPod) {
 if (-not (Test-Path -LiteralPath (Rocks $IPod))) { Fail "There's no Rockbox on $IPod (no .rockbox\rocks folder)." }
 Write-Host "iPod:     $IPod"
 
+# Rockbox's start-up file (what the iPod's Rockbox bootloader loads), and the
+# copy of the iPod's own one kept when ORBIT's is swapped in
+$core = Join-Path (Join-Path $IPod '.rockbox') 'rockbox.ipod'
+$backup = "$core.orbit-backup"
+if ($bootMode -eq 'undo') {
+    if (-not (Test-Path -LiteralPath $backup)) {
+        Fail ("There's no .rockbox\rockbox.ipod.orbit-backup on the iPod, so there's`n" +
+              "nothing to put back: its start-up screen is Rockbox's own.")
+    }
+    try { Replace-File $backup $core } catch { Fail "Couldn't put the backup back. Is the iPod read-only?" }
+    Write-Host "Start-up: Rockbox's own again (rockbox.ipod.orbit-backup put back)"
+    Write-Host ""
+    Write-Host "Done. Eject the iPod (right-click it in File Explorer > Eject) and unplug it."
+    exit 0
+}
+
 # ------------------------------------------------------------------ its Rockbox
-$version = 'unknown version'
+$version = ''
 $info = Join-Path (Join-Path $IPod '.rockbox') 'rockbox-info.txt'
 if (Test-Path -LiteralPath $info) {
     $line = Get-Content -LiteralPath $info | Where-Object { $_ -match '^Version:\s*(.*)$' } | Select-Object -First 1
     if ($line) { $version = ($line -replace '^Version:\s*', '').Trim() }
 }
-Write-Host "Rockbox:  $version"
+Write-Host "Rockbox:  $(if ($version) { $version } else { 'unknown version' })"
 
 # every plugin Rockbox installed says the same; take the most common answer
 # (in case something stray was copied in by hand)
@@ -127,7 +158,87 @@ if ($have) {
     }
 }
 
+# ------------------------------------------------------------------ the start-up screen
+# ORBIT's build of Rockbox is the same source as the iPod's, with ORBIT's
+# picture in place of the Rockbox logo, so it only stands in for the exact
+# versions listed next to it.
+$dir = Split-Path -Parent $build
+$newcore = Join-Path $dir 'rockbox.ipod'
+$fits = $false
+if ($version -and (Test-Path -LiteralPath $newcore)) {
+    foreach ($p in Get-Content -LiteralPath (Join-Path $dir 'boot-versions.txt')) {
+        $p = $p.Trim()
+        if ($p -and -not $p.StartsWith('#') -and $version -like $p) { $fits = $true; break }
+    }
+}
+function Same-File([string]$a, [string]$b) {
+    (Test-Path -LiteralPath $a) -and (Test-Path -LiteralPath $b) -and
+    (Get-FileHash -LiteralPath $a).Hash -eq (Get-FileHash -LiteralPath $b).Hash
+}
+# ORBIT's builds say so in their version ("4.0-orbit")
+function Is-OrbitCore([string]$path) {
+    [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($path)).Contains('-orbit')
+}
+
+$started = $false
+if ($bootMode -match '^[Nn]') {
+} elseif (-not $fits) {
+    Write-Host "Start-up: unchanged. ORBIT's start-up screen comes in builds of Rockbox"
+    Write-Host "          3.15, 4.0 and the December 2026 development build exactly; this"
+    Write-Host "          Rockbox is $(if ($version) { $version } else { 'an unknown version' }). (orbit-rockbox-ipodnano2g.zip has it built in.)"
+} elseif (Same-File $newcore $core) {
+    Write-Host "Start-up: already ORBIT's"
+    $started = $true
+} else {
+    $answer = $bootMode
+    if (-not $answer) {
+        Write-Host ""
+        Write-Host "ORBIT can also show its own start-up screen in place of the Rockbox logo,"
+        Write-Host "by swapping in its build of Rockbox $version (the same Rockbox, with"
+        Write-Host "ORBIT's picture). The iPod's own start-up file is kept next to it, and"
+        Write-Host "install-orbit-windows.bat -UndoBoot puts it back."
+        try { $answer = Read-Host "Swap in ORBIT's start-up screen? [Y/n]" } catch { $answer = 'n' }   # (no one to ask)
+    }
+    if ($answer -match '^[Nn]') {
+        Write-Host "Start-up: unchanged"
+    } else {
+        # the new file goes in under another name first and is checked, so the
+        # iPod never has half a start-up file
+        $new = "$core.orbit-new"
+        try { Copy-Item -LiteralPath $newcore -Destination $new -Force } catch { }
+        if (-not (Same-File $newcore $new)) {
+            Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
+            Fail "Couldn't copy the start-up file to the iPod (ORBIT itself is installed)."
+        }
+        # keep the iPod's own (unless it's ORBIT's already and that's been kept)
+        if ((Test-Path -LiteralPath $core) -and -not ((Is-OrbitCore $core) -and (Test-Path -LiteralPath $backup))) {
+            $tmp = "$backup.tmp"
+            try { Copy-Item -LiteralPath $core -Destination $tmp -Force } catch { }
+            if (-not (Same-File $core $tmp)) {
+                Remove-Item -LiteralPath $new, $tmp -Force -ErrorAction SilentlyContinue
+                Fail "Couldn't keep a copy of the iPod's start-up file, so it's unchanged."
+            }
+            try { Replace-File $tmp $backup } catch {
+                Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
+                Fail "Couldn't keep a copy of the iPod's start-up file, so it's unchanged."
+            }
+        }
+        try { Replace-File $new $core } catch { Fail "Couldn't swap the start-up file in. Run this again." }
+        if (-not (Same-File $newcore $core)) { Fail "The start-up file on the iPod doesn't match. Run this again." }
+        Write-Host "Start-up: ORBIT's (Rockbox's own kept as .rockbox\rockbox.ipod.orbit-backup)"
+        $started = $true
+    }
+}
+
 Write-Host ""
 Write-Host "Done. Eject the iPod (right-click it in File Explorer > Eject), unplug it,"
 Write-Host "and open ORBIT from Shortcuts, or from Plugins > Applications > orbit."
 Write-Host "Hold MENU for a second to leave it."
+if ($started) {
+    if ($version -like '3.15*') {
+        Write-Host "Rockbox 3.15 can't open ORBIT by itself when it starts: open it from Shortcuts."
+    } else {
+        Write-Host "To go straight from the Apple logo into ORBIT, turn on Settings > Open at"
+        Write-Host "power-on inside ORBIT (once)."
+    }
+}

@@ -35,4 +35,23 @@ int         lib_delete(const int *ids, int n);
 /* Of two copies of a song, the one to keep ranks higher: the one iTunes
  * knows about, then the better-quality file. */
 int         lib_track_rank(int t);
+
+/* Playlists, in one list by name: those synced from iTunes (only iTunes
+ * changes them), and your own, made on the iPod (files in /Playlists, which
+ * syncing leaves alone). Ids are renumbered whenever one is made, renamed
+ * or deleted, so the UI finds what it shows again by name. */
+int         lib_playlists(void);
+const char *lib_playlist(int p);
+int         lib_playlist_own(int p);                 /* yours: it can be changed */
+int         lib_playlist_size(int p);                /* how many songs it lists */
+/* its songs that are in the library, in order: good until it, or the
+ * library, changes, or another playlist's are asked for */
+const int  *lib_playlist_songs(int p, int *n);
+/* These return the playlist's id (new, or renumbered), how many songs went
+ * in, or 0; -1 when it couldn't be done (the platform has said why). */
+int         lib_playlist_new(const char *name);
+int         lib_playlist_add(int p, const int *ids, int n);
+int         lib_playlist_remove(int p, int i);       /* its i-th song, as lib_playlist_songs() lists them */
+int         lib_playlist_rename(int p, const char *name);
+int         lib_playlist_delete(int p);
 #endif

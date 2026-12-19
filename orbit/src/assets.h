@@ -27,5 +27,9 @@ extern const font_t f_icons;
 #define I_REPEAT     16
 #define I_CHECK      17
 #define I_BOLT       18
+#define I_PLAYLIST   19
+#define I_EQ         20
+#define I_PLUS       21
+#define I_BACKSPACE  22
 
 #endif

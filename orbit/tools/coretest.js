@@ -24,8 +24,9 @@ const BTN = { MENU: 1, PLAY: 2, PREV: 4, NEXT: 8, SELECT: 16, HOLD: 32 };
   const check = (what, ok, detail) => { console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${what}${detail !== undefined ? '  (' + detail + ')' : ''}`); if (!ok) failed++; };
 
   X.sim_init(); run(500);
+  check('the home screen starts with Playlists', where().label === 'Playlists', JSON.stringify(where()));
   // into an album and play its 2nd song (⏭ opens in lists)
-  X.sim_wheel_step(4); run(400);                 // Albums
+  X.sim_wheel_step(8); run(400);                 // Albums
   press(BTN.NEXT); run(500);
   check('⏭ opens in lists', where().view === 'Albums', JSON.stringify(where()));
   press(BTN.NEXT); run(500);
@@ -101,7 +102,7 @@ const BTN = { MENU: 1, PLAY: 2, PREV: 4, NEXT: 8, SELECT: 16, HOLD: 32 };
   press(BTN.NEXT); run(500);
   check('which opens Now Playing', where().np === 1, JSON.stringify(where()));
   press(BTN.MENU); run(500);
-  X.sim_wheel_step(4 * 4); run(500);
+  X.sim_wheel_step(4 * 5); run(500);
   check('Shuffle All is on the home screen', where().label === 'Shuffle All', JSON.stringify(where()));
   press(BTN.NEXT); run(300);
   check('and opens Now Playing at once', where().np === 1, JSON.stringify(where()));
@@ -113,9 +114,14 @@ const BTN = { MENU: 1, PLAY: 2, PREV: 4, NEXT: 8, SELECT: 16, HOLD: 32 };
   press(BTN.PLAY);
   check('and plays again', X.sim_playing() === playing0);
   const song = str(X.sim_title());
-  press(BTN.PLAY, 700);
+  clicks = 0;
+  X.sim_button(BTN.PLAY, 1); run(460);
+  const before = clicks; run(60);
+  const at = clicks; run(180);
+  const after = clicks; X.sim_button(BTN.PLAY, 0); run(300);
   let w = where();
-  check('holding ⏯ in Now Playing brings up the options for the song', w.view === 'Options' && w.label === 'Play Next' && w.np === 0, JSON.stringify(w));
+  check('holding ⏯ in Now Playing brings up the options, Up Next first', w.view === 'Options' && w.label === 'Up Next' && w.np === 0, JSON.stringify(w));
+  check('the hold taking is felt: a click at half a second, then another', before === 0 && at === 1 && after === 2, `${before}, ${at}, ${after}`);
   check('without pausing it', X.sim_playing() === playing0);
   press(BTN.MENU); run(500);
   check('MENU goes back to Now Playing', where().np === 1, JSON.stringify(where()));
@@ -127,7 +133,7 @@ const BTN = { MENU: 1, PLAY: 2, PREV: 4, NEXT: 8, SELECT: 16, HOLD: 32 };
   // ---- Play Next and Add to Up Next
   press(BTN.MENU); run(400);
   while (where().view !== 'Orbit') { press(BTN.MENU); run(400); }
-  X.sim_wheel_step(-40); run(300); X.sim_wheel_step(4 * 2); run(400);       // Albums (with the card above)
+  X.sim_wheel_step(-40); run(300); X.sim_wheel_step(4 * 3); run(400);       // Albums (with the card above)
   press(BTN.NEXT); run(600);
   X.sim_wheel_step(4 * 5); run(600);                                       // the 6th album
   const albumName = where().label;
@@ -259,6 +265,7 @@ const BTN = { MENU: 1, PLAY: 2, PREV: 4, NEXT: 8, SELECT: 16, HOLD: 32 };
     p2(BTN.NEXT); r2(600); Y.sim_wheel_step(4); r2(300); p2(BTN.NEXT); r2(800);
     v = w2();
     check('deleting an album takes it off the albums', Y.sim_albums() === albums0 - 1 && v.view === 'Albums' && v.label !== alb, JSON.stringify(v));
+    check('and its songs off the playlists they were on', Y.sim_playlist_size(2) === 7, `Road Trip has ${Y.sim_playlist_size(2)}`);
     r2(3000);
     check('and its music stops', !Y.sim_playing(), `playing=${Y.sim_playing()}`);
 
@@ -273,6 +280,152 @@ const BTN = { MENU: 1, PLAY: 2, PREV: 4, NEXT: 8, SELECT: 16, HOLD: 32 };
     p2(BTN.PLAY, 700); go('Delete Album…'); p2(BTN.NEXT); r2(600); Y.sim_wheel_step(4); r2(300); p2(BTN.NEXT); r2(800);
     v = w2();
     check('deleting an artist\'s last album goes back to Artists, without them', v.view === 'Artists' && v.label !== artist, `${artist}: ${JSON.stringify(v)}`);
+  }
+
+  // ---- playlists, Up Next, the EQ and the speaker, in a fresh library
+  {
+    const { instance: I3 } = await WebAssembly.instantiate(bytes, { env: { js_click: () => {} } });
+    const Z = I3.exports;
+    const s3 = p => { const m = new Uint8Array(Z.memory.buffer); let e = p; while (m[e]) e++; return Buffer.from(m.slice(p, e)).toString(); };
+    let t = 1000;
+    const r3 = ms => { for (let k = 0; k < ms; k += 16) { t += 16; Z.sim_frame(t); } };
+    const w3 = () => { const [view, row, label, np] = s3(Z.sim_where()).split('|'); return { view, row: +row, label, np: +np }; };
+    const p3 = (b, ms = 100) => { Z.sim_button(b, 1); r3(ms); Z.sim_button(b, 0); r3(300); };
+    const home = () => { if (w3().np) { p3(BTN.MENU); r3(400); } for (let i = 0; i < 9 && w3().view !== 'Orbit'; i++) { p3(BTN.MENU); r3(300); } Z.sim_wheel_step(-60); r3(300); };
+    const go = (label, dir = 4) => { for (let i = 0; i < 40 && w3().label !== label; i++) { Z.sim_wheel_step(dir); r3(200); } return w3().label === label; };
+    const hold = () => p3(BTN.PLAY, 700);
+    const json = () => JSON.stringify(w3());
+    Z.sim_init(); r3(500);
+
+    // the list
+    p3(BTN.NEXT); r3(600);
+    check('Playlists starts with New Playlist…', w3().view === 'Playlists' && w3().label === 'New Playlist…', json());
+    const names = []; for (let i = 0; i < Z.sim_playlists(); i++) { Z.sim_wheel_step(4); r3(200); names.push(w3().label); }
+    check('then every playlist, by name', names.join(',') === 'Favourites,Late Night,Road Trip,Sunday Morning', names.join(','));
+    go('Road Trip', -4);
+    hold();
+    let opts = []; for (let i = 0; i < 10; i++) { opts.push(w3().label); Z.sim_wheel_step(4); r3(200); }
+    check('an iTunes playlist\'s options: shuffle it, queue it; no renaming or deleting it',
+          opts[0] === 'Shuffle' && opts.includes('Play Next') && !opts.includes('Rename…') && !opts.includes('Delete Playlist…'), opts.join(','));
+    p3(BTN.MENU); r3(500);
+    p3(BTN.NEXT); r3(600);
+    check('opening it lists its songs', w3().view === 'Road Trip' && w3().label === 'Afterglow Avenue', json());
+    Z.sim_wheel_step(8); r3(300);
+    const third = w3().label;
+    p3(BTN.NEXT); r3(800);
+    check('playing from its third song plays the playlist from there', w3().np === 1 && s3(Z.sim_title()) === third &&
+          Z.sim_queue() === 10 && Z.sim_pos() === 2, `${s3(Z.sim_title())}, ${Z.sim_pos() + 1} of ${Z.sim_queue()}`);
+
+    // Up Next
+    hold();
+    check('Up Next leads the options over Now Playing', w3().label === 'Up Next', json());
+    p3(BTN.NEXT); r3(600);
+    check('Up Next lists the songs still to come', w3().view === 'Up Next' && Z.sim_upnext() === 7, `${Z.sim_upnext()} to come, ${json()}`);
+    const first = w3().label;
+    Z.sim_wheel_step(4); r3(300);
+    const second = w3().label;
+    Z.sim_wheel_step(4); r3(300);
+    const third2 = w3().label;
+    Z.sim_wheel_step(-4); r3(300);
+    hold();
+    check('a song in Up Next can be taken out', w3().label === 'Remove from Up Next', json());
+    p3(BTN.NEXT); r3(700);
+    check('and is: the rest move up', w3().view === 'Up Next' && Z.sim_upnext() === 6 && w3().label === third2,
+          `${second} removed: ${Z.sim_upnext()} to come, ${json()}`);
+    p3(BTN.NEXT); r3(800);
+    check('picking one in Up Next plays it', w3().np === 1 && s3(Z.sim_title()) === third2 && Z.sim_upnext() === 4,
+          `${s3(Z.sim_title())}, ${Z.sim_upnext()} to come`);
+    hold(); p3(BTN.NEXT); r3(600);
+    hold(); go('Clear Up Next'); p3(BTN.NEXT); r3(700);
+    check('Clear Up Next empties it, back in Now Playing', Z.sim_upnext() === 0 && w3().np === 1 && s3(Z.sim_title()) === third2,
+          `${Z.sim_upnext()} to come, ${json()}`);
+    void first;
+
+    // a new playlist, from an album: named after it
+    home(); go('Albums'); p3(BTN.NEXT); r3(600);
+    Z.sim_wheel_step(4 * 5); r3(600);
+    const alb = w3().label;
+    hold(); go('Add to Playlist…'); p3(BTN.NEXT); r3(600);
+    check('Add to Playlist… offers a new playlist, then your own', w3().view === 'Add to Playlist' && w3().label === 'New Playlist…', json());
+    Z.sim_wheel_step(4); r3(300);
+    check('(only your own: iTunes\' are left to iTunes)', w3().label === 'Favourites' && (() => { Z.sim_wheel_step(4); r3(300); return w3().label === 'Favourites'; })(), json());
+    Z.sim_wheel_step(-8); r3(300);
+    p3(BTN.NEXT); r3(600);
+    check('a new one is named with the wheel', w3().view === 'New Playlist' && w3().row === 1 && w3().label === '', json());
+    Z.sim_wheel_step(-4); r3(300); p3(BTN.NEXT); r3(800);                // Done, nothing typed: the album's name
+    check('named after the album, with its songs', Z.sim_playlists() === 5 && w3().view === 'Albums', `${Z.sim_playlists()} playlists, ${json()}`);
+
+    // one named by hand
+    home(); go('Playlists'); p3(BTN.NEXT); r3(600);
+    p3(BTN.NEXT); r3(600);                                                  // New Playlist…
+    const type = ch => {
+      const want = "\x01ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789&-'".indexOf(ch);
+      for (let i = 0; i < 80 && w3().row !== want; i++) { Z.sim_wheel_step(w3().row < want ? 4 : -4); r3(150); }
+      p3(BTN.NEXT); r3(200);
+    };
+    type('G'); type('Y'); type('M'); type(' '); type('M'); type('I'); type('X');
+    check('typing: words start with capitals', w3().label === 'Gym Mix', json());
+    p3(BTN.PREV); r3(200); p3(BTN.PREV); r3(200); p3(BTN.PREV); r3(200);
+    check('⏮ takes letters back', w3().label === 'Gym ', json());
+    type('2');
+    Z.sim_wheel_step(-4 * 40); r3(500); p3(BTN.NEXT); r3(800);             // Done
+    check('Done makes it, and opens it, empty', w3().view === 'Gym 2' && Z.sim_playlists() === 6, `${Z.sim_playlists()}, ${json()}`);
+
+    // adding to it, and taking out
+    home(); go('Songs'); p3(BTN.NEXT); r3(600);
+    Z.sim_wheel_step(4 * 3); r3(300);
+    const song = w3().label;
+    hold(); go('Add to Playlist…'); p3(BTN.NEXT); r3(600);
+    go('Gym 2'); p3(BTN.NEXT); r3(700);
+    check('adding a song to it', w3().view === 'Songs' && w3().label === song, json());
+    home(); go('Playlists'); p3(BTN.NEXT); r3(600); go('Gym 2'); p3(BTN.NEXT); r3(600);
+    check('which then lists it', w3().view === 'Gym 2' && w3().label === song, json());
+    hold(); go('Remove from Playlist'); p3(BTN.NEXT); r3(700);
+    check('and Remove from Playlist takes it out again', w3().view === 'Gym 2' && w3().label === '', json());
+
+    // renaming, a name that's taken, deleting
+    p3(BTN.MENU); r3(500);
+    hold(); go('Rename…'); p3(BTN.NEXT); r3(600);
+    check('Rename… starts from the name', w3().view === 'Rename' && w3().label === 'Gym 2', json());
+    p3(BTN.PREV); r3(200); type('3');
+    Z.sim_wheel_step(-4 * 40); r3(500); p3(BTN.NEXT); r3(800);
+    check('renamed, and still selected', w3().view === 'Playlists' && w3().label === 'Gym 3', json());
+    p3(BTN.NEXT); r3(500);
+    check('(opens as itself)', w3().view === 'Gym 3', json());
+    p3(BTN.MENU); r3(500);
+    hold(); go('Rename…'); p3(BTN.NEXT); r3(600);
+    type('R');
+    check('typing replaces the old name (it starts selected)', w3().view === 'Rename' && w3().label === 'R', json());
+    for (const ch of 'OAD TRIP') type(ch);
+    Z.sim_wheel_step(-4 * 40); r3(500); p3(BTN.NEXT); r3(800);
+    check('a name that\'s taken isn\'t', w3().view === 'Rename' && w3().label === 'Road Trip', json());
+    p3(BTN.MENU); r3(600);
+    hold(); go('Delete Playlist…'); p3(BTN.NEXT); r3(600);
+    check('Delete Playlist… asks first', w3().view === 'Delete' && w3().label === 'Cancel', json());
+    Z.sim_wheel_step(4); r3(300); p3(BTN.NEXT); r3(800);
+    check('and deletes it', w3().view === 'Playlists' && Z.sim_playlists() === 5, `${Z.sim_playlists()}, ${json()}`);
+
+    // the EQ
+    home(); go('Settings'); p3(BTN.NEXT); r3(600);
+    go('EQ'); p3(BTN.NEXT); r3(600);
+    check('EQ opens on its setting: off', w3().view === 'EQ' && w3().label === 'Off', json());
+    go('Like AirPods'); p3(BTN.NEXT); r3(400);
+    check('picking a preset sets it at once, staying in the list', Z.sim_eq() === 2 && w3().view === 'EQ', `${Z.sim_eq()}, ${json()}`);
+    go('Rock'); p3(BTN.NEXT); r3(400);
+    check('and another', Z.sim_eq() === 18, `${Z.sim_eq()}`);
+    p3(BTN.MENU); r3(500); p3(BTN.NEXT); r3(600);
+    check('it opens on the one that\'s set', w3().label === 'Rock', json());
+    go('Off', -4); p3(BTN.NEXT); r3(400);
+    check('Off turns it off', Z.sim_eq() === 0, `${Z.sim_eq()}`);
+    p3(BTN.MENU); r3(500);
+
+    // the clicker speaker
+    go('Speaker'); p3(BTN.NEXT); r3(300);
+    check('Speaker: on without headphones', Z.sim_speaker() === 1, `${Z.sim_speaker()}`);
+    p3(BTN.NEXT); r3(300);
+    check('always', Z.sim_speaker() === 2, `${Z.sim_speaker()}`);
+    p3(BTN.NEXT); r3(300);
+    check('off', Z.sim_speaker() === 0, `${Z.sim_speaker()}`);
   }
 
   console.log(failed ? `${failed} failed` : 'all passed');

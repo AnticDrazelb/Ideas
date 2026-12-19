@@ -12,12 +12,14 @@ then checks two things:
 
 | file | |
 |---|---|
-| `make_testlib.py` | 23 fictional albums, 71 songs: one album per way a cover can be stored (folder JPEG/BMP, progressive JPEG, ID3v2.2/2.3/2.4 incl. unsynchronised and UTF-16, PNG before JPEG, FLAC, MP4 incl. Exif JPEG and PNG before JPEG, Ogg Vorbis/Opus, legacy COVERART), plus albums synced "by iTunes": songs in `iPod_Control/Music` with an iTunesDB and the artwork in iTunes' ArtworkDB and `.ithmb` files only (square, PNG-sourced, wide, none, and an album iTunes knows by another name than its tags), with an iTunes playlist, the Play Counts and two On-The-Go playlists the iPod keeps between syncs, and two songs there twice (a loose copy of an iTunes song, and a lower-bitrate copy). ID3 tags are written byte by byte. |
+| `make_testlib.py` | 23 fictional albums, 71 songs: one album per way a cover can be stored (folder JPEG/BMP, progressive JPEG, ID3v2.2/2.3/2.4 incl. unsynchronised and UTF-16, PNG before JPEG, FLAC, MP4 incl. Exif JPEG and PNG before JPEG, Ogg Vorbis/Opus, legacy COVERART), plus albums synced "by iTunes": songs in `iPod_Control/Music` with an iTunesDB and the artwork in iTunes' ArtworkDB and `.ithmb` files only (square, PNG-sourced, wide, none, and an album iTunes knows by another name than its tags), with an iTunes playlist, the Play Counts and two On-The-Go playlists the iPod keeps between syncs, and two songs there twice (a loose copy of an iTunes song, and a lower-bitrate copy); and two playlist files in `/Playlists`, an `.m3u8` with a byte-order mark and Windows line ends, and an `.m3u` with every path style a computer writes (`/Volumes/IPOD/…`, relative, `E:\…`, `file://` with `%20`s, and one song that isn't there). ID3 tags are written byte by byte. |
 | `mkitdb.c` | writes that iTunesDB and ArtworkDB with libgpod, as iTunes would for a nano 2G (built and run by `make_testlib.py`); `mkitdb dump` prints what libgpod reads on an iPod, and `mkitdb rewrite` has libgpod write an iTunesDB afresh, to check ORBIT's edits against |
 | `make_biglib.py` | 2,400 one-second songs, for the memory limit |
 | `rbtest.py` | the test: one simulator, one database tool, one library |
+| `installer-test.sh` | the installers (`dist/orbit-installer`), on made-up iPods in a temporary folder: which build each Rockbox gets, the shortcut, and the start-up screen swap, its backup and undo, and when it isn't offered. `sh installer-test.sh` for `install-orbit.sh`, `sh installer-test.sh ps` for the PowerShell one (25 checks each) |
+| `eqcheck/` | builds Rockbox's own fixed-point EQ filter code (`lib/rbcodec/dsp/dsp_filter.c`) for this computer, works out what each preset really does from 20 Hz to 20 kHz, and compares it with the curve `tools/eqfit.py` designed: `sh eqcheck/run.sh ROCKBOX_SOURCE` |
 
-## What it checks (93 per version; 89 on 3.15)
+## What it checks (COUNTS)
 
 - the library: song, album and artist counts from the database;
 - iTunes' artwork database: every synced album with artwork is found and
@@ -57,22 +59,46 @@ then checks two things:
   added, then the album; and the same into a shuffled album (whose queue
   Rockbox keeps wrapped round the end of its list);
 - the sleep timer: 15 minutes (Rockbox's own timer reads 900 s), then off;
+- playlists: iTunes' own and the files in `/Playlists`, by name; each one's
+  songs in order, whatever path style its file used (a song that isn't there
+  is left out); playing one; Up Next from Now Playing lists the songs to come,
+  Remove from Up Next takes out just one, choosing one plays it, Clear Up Next
+  leaves only the song playing;
+- New Playlist… then Done makes Playlist 1, an empty `.m3u8`; Add to Playlist…
+  (offering ORBIT's and the folder's playlists, not iTunes') adds a song, then
+  an album, and the file lists each with its `#EXTINF` line; Remove from
+  Playlist; Rename… typed on the wheel ring renames the file; adding to an
+  `.m3u` turns it into an `.m3u8` with every line kept; Delete Playlist… asks
+  first; Shuffle plays a playlist shuffled;
 - deleting a song iTunes synced: the confirmation starts on Cancel; the file
   goes; libgpod then reads every other song with its play count, the iTunes
   playlist and both On-The-Go playlists without it; the master playlist's 20
   sorted-index records are byte for byte what libgpod writes when it rewrites
   the file afresh (and the original's matched libgpod's too); the old files are
   kept as `.orbit-backup` and no `.orbit-new` file is left;
-- deleting the song that's playing: the next one plays, "1 of 2"; deleting the
-  album that's playing: the music stops and the album goes from the list;
+- deleting the song that's playing: the next one plays, "1 of 2", and the
+  playlist files lose it; deleting the album that's playing: the music stops
+  and the album goes from the list and from iTunes' list;
 - Remove duplicates lists the extra copies, keeps the iTunes copy and the
-  better bitrate, deletes the rest, then finds none;
+  better bitrate, deletes the rest, and a playlist that had a deleted copy
+  now names the one kept; then it finds none;
 - after leaving and coming back, the deleted songs stay out though Rockbox's
-  database still lists them;
+  database still lists them, and the playlists show what's left;
+- EQ: Off and the 19 presets; picking Like Beats sets Rockbox's own
+  equaliser's ten bands and precut exactly as `src/eqpresets.h` says, and
+  turns it on (heard at once on 4.0 and later; 3.15 says "Heard from the next
+  start");
+- the clicker speaker (the simulator has no clicker, and its headphones are
+  always in): No headphones doesn't play, Always does, mixed down to 14.7 kHz,
+  with as many samples as that rate makes for the music that played while it
+  was on (within 15%; without a sound card the simulator's audio runs slower
+  than the clock, so it's measured by the song's position), the wheel's click
+  mixed in; Off stops it; it stops when the music's paused;
 - 4.0 and later: Open at power-on, Switch Off (the simulator shuts down),
-  ORBIT opening by itself at power-on with the song to carry on, coming back by
-  itself after USB, and Rockbox's menu again once it's off; 3.15: no such
-  setting, Switch Off, and ORBIT giving way to USB;
+  ORBIT opening by itself at power-on with the song to carry on, the EQ and
+  speaker settings kept, coming back by itself after USB, and Rockbox's menu
+  again once it's off; 3.15: no such setting, Switch Off, the settings kept,
+  and ORBIT giving way to USB;
 - a database Rockbox never gets ready (its header spoiled, which Rockbox
   treats like one it's still writing): MENU leaves while ORBIT waits; left
   alone, ORBIT opens after 20 s, empty, and says why;

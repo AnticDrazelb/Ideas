@@ -143,6 +143,29 @@ def i_check(d, S, w, h):
 def i_bolt(d, S, w, h):
     d.polygon(S(3.6, 0, 0.4, 4.6, 2.4, 4.6, 1.6, 8, 4.8, 3.2, 2.8, 3.2), fill=255)
 
+def i_playlist(d, S, w, h):
+    for y in (1.0, 4.4, 7.8):
+        d.rounded_rectangle(S(0.4, y, 6.6, y + 1.5), radius=int(0.6 * SS), fill=255)
+    d.ellipse(S(6.4, 8.0, 9.8, 11.4), fill=255)
+    d.rectangle(S(8.6, 1.0, 9.8, 9.6), fill=255)
+    d.polygon(S(8.6, 1.0, 11.8, 2.2, 11.8, 4.4, 9.8, 3.6), fill=255)
+
+def i_eq(d, S, w, h):
+    lw = int(1.3 * SS)
+    for x, k in ((2.0, 7.4), (6.0, 3.0), (10.0, 6.0)):
+        d.line(S(x, 0.6, x, 11.4), fill=255, width=lw)
+        d.rounded_rectangle(S(x - 1.9, k - 1.3, x + 1.9, k + 1.3), radius=int(0.8 * SS), fill=255)
+
+def i_plus(d, S, w, h):
+    d.rounded_rectangle(S(5.2, 0.8, 6.8, 11.2), radius=int(0.7 * SS), fill=255)
+    d.rounded_rectangle(S(0.8, 5.2, 11.2, 6.8), radius=int(0.7 * SS), fill=255)
+
+def i_backspace(d, S, w, h):
+    d.polygon(S(0.4, 5, 4.4, 0.6, 13.6, 0.6, 13.6, 9.4, 4.4, 9.4), fill=255)
+    lw = int(1.3 * SS)
+    d.line(S(6.6, 2.8, 10.8, 7.2), fill=0, width=lw)
+    d.line(S(6.6, 7.2, 10.8, 2.8), fill=0, width=lw)
+
 ICONS = [  # name, w, h, painter   (codepoint = index + 1)
     ('I_ARTIST', 12, 12, i_artist), ('I_ALBUM', 12, 12, i_album),
     ('I_SONG', 12, 12, i_song), ('I_SHUFFLE', 12, 12, i_shuffle),
@@ -153,6 +176,8 @@ ICONS = [  # name, w, h, painter   (codepoint = index + 1)
     ('I_PREV', 12, 10, i_prev), ('I_VOLUME', 12, 10, i_volume),
     ('I_LOCK', 12, 15, i_lock), ('I_REPEAT', 12, 10, i_repeat),
     ('I_CHECK', 10, 9, i_check), ('I_BOLT', 5, 8, i_bolt),
+    ('I_PLAYLIST', 12, 12, i_playlist), ('I_EQ', 12, 12, i_eq),
+    ('I_PLUS', 12, 12, i_plus), ('I_BACKSPACE', 14, 10, i_backspace),
 ]
 
 def raster_icons():

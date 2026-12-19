@@ -10,7 +10,7 @@ plugin. `dist/` holds an installer for an iPod that already runs Rockbox (it fin
 the version and copies the matching build), and a complete Rockbox for the nano 2G
 with ORBIT included.
 
-**`index.html` is the simulator.** One file of about 120 KB with no network, no
+**`index.html` is the simulator.** One file of about 190 KB with no network, no
 dependencies and no build step at runtime. Open it in a browser. The core is the
 same C that would run on the iPod, compiled to WebAssembly without Emscripten or a
 libc. The page only copies the framebuffer to a canvas and turns pointer, key and
@@ -28,7 +28,7 @@ scroll events into wheel positions and button presses.
 | <kbd>↑</kbd> <kbd>↓</kbd>, scroll wheel, trackpad | turn the wheel |
 | <kbd>Esc</kbd> | menu / back |
 | <kbd>Space</kbd> | play / pause, or carry on where the music stopped |
-| hold <kbd>Space</kbd> (hold ⏯) | the options: Play Next, Add to Up Next, Go to Album or Artist, Delete, Sleep Timer, Switch Off |
+| hold <kbd>Space</kbd> (hold ⏯) | the options: Play Next, Add to Up Next, Add to Playlist, Up Next, Go to Album or Artist, Delete, Sleep Timer, Switch Off |
 | <kbd>→</kbd> (⏭) | open, like the centre button; in Now Playing, the next song, and held, fast-forward |
 | <kbd>←</kbd> (⏮) | back, like MENU; in Now Playing, the previous song, and held, rewind |
 | <kbd>H</kbd> | hold switch |
@@ -120,9 +120,9 @@ node tools/coretest.js           # after build.sh
 ## Numbers
 
 **On the iPod** (the real plugin, built with Rockbox's toolchain; the drawing code
-at `-O2`, the Rockbox side at `-Os`): `orbit.rock` takes 112 KB of code and fonts and
-122 KB of static RAM, 234 KB of the 512 KB plugin buffer in all (231 KB for Rockbox
-3.15). The device build uses 64 px covers, no second backdrop (Now Playing fades in
+at `-O2`, the screens' logic and the Rockbox side at `-Os`): `orbit.rock` takes
+132 KB of code, fonts and EQ curves and 87 KB of static RAM, 219 KB of the 512 KB
+plugin buffer in all (214 KB for Rockbox 3.15). The device build uses 64 px covers, no second backdrop (Now Playing fades in
 from black instead of crossfading), 8 half-size covers in RAM, and draws each frame
 straight into Rockbox's own frame buffer rather than keeping a copy of the screen.
 The rest of the buffer holds the library (about 2,000 songs; 1,900 on 3.15, which
@@ -134,9 +134,9 @@ bytes) with the simulator's settings:
 
 | | |
 |---|---|
-| code + fonts + icons | 61 KB |
-| static RAM | 229 KB: framebuffer 45 KB, two backdrops 91 KB, cover cache 75 KB, the rest small |
-| **total** | **291 KB of the 512 KB Rockbox gives a plugin on this target** |
+| code + fonts + icons | 90 KB |
+| static RAM | 235 KB: framebuffer 45 KB, two backdrops 91 KB, cover cache 75 KB, the rest 24 KB |
+| **total** | **325 KB of the 512 KB Rockbox gives a plugin on this target** |
 
 Instructions per frame, counted on the ARMv4T instruction set under qemu
 (`tools/bench.sh`):
@@ -181,11 +181,17 @@ measured on hardware.
     lists, and all songs with accelerated scrolling and a fast-scroll letter
   - Now Playing (blurred backdrop, volume in notches, scrubbing, hold ⏮ ⏭ to
     rewind and fast-forward), always one press from home
-  - settings (shuffle, repeat, accent colour, wheel clicks, reduce motion, open at
-    power-on, remove duplicates), hold, and toasts
+  - settings (shuffle, repeat, EQ, the clicker speaker, accent colour, wheel
+    clicks, reduce motion, open at power-on, remove duplicates), hold, and toasts
   - options on hold ⏯: Play Next and Add to Up Next (in iPhone order: Play Next
-    goes first, Up Next after everything queued), Go to Album or Artist, Delete
-    a song or an album, a sleep timer, and Switch Off
+    goes first, Up Next after everything queued), Add to Playlist, the Up Next
+    list itself (pick, remove, clear), Go to Album or Artist, Delete a song, an
+    album or a playlist, a sleep timer, and Switch Off
+  - playlists: iTunes' own, and the iPod's `Playlists` folder, where new ones
+    are made, named on the wheel, added to, renamed, shuffled and deleted
+  - EQ presets drawn as curves, among them "Like Beats" and "Like AirPods"
+    fitted from published measurements (`tools/eqfit.py`, data from AutoEq)
+  - a start-up picture, the same one Rockbox shows at power-on in ORBIT's build
 - The Rockbox plugin (`rockbox/`), which runs it on the iPod with:
   - the real library from Rockbox's database
   - real playback through Rockbox: queue, shuffle, repeat, volume, seek, auto-advance
@@ -193,7 +199,14 @@ measured on hardware.
     the files, cached on disk
   - carrying on after a stop or power-off from the same song and place
   - opening at power-on instead of Rockbox's menu (Rockbox 4.0 and later), and
-    coming back by itself after USB
+    coming back by itself after USB; with ORBIT's build of Rockbox
+    (`rockbox/boot/`), ORBIT's picture instead of the Rockbox logo before it
+  - playlists kept as `.m3u8` files in `/Playlists`, read with any path style
+    a computer writes (`/Volumes/…`, `E:\…`, `file://`, relative), and kept
+    right when songs are deleted or de-duplicated
+  - Rockbox's own 10-band EQ, set from the presets
+  - music on the clicker: the piezo driven as a 47 kHz PWM DAC by timer D,
+    fed 14,700 samples a second by timer C from the mixer's output
   - deleting songs everywhere: the file, and the song in iTunes' list on the
     iPod (`iTunesDB`, its sorted indexes, its playlists, the Play Counts and
     On-The-Go playlists), with the old files kept as `*.orbit-backup`, so the
@@ -225,8 +238,7 @@ library, art and playback. Still to measure there: the real frame times (the
 numbers above are instruction counts) and how long the library takes to load from
 its flash.
 
-**Coming next:** playlists and the Up Next list itself; opening instantly; Recently
-Added and Most Played; sound settings; a library refresh after a sync; then lyrics,
-photos and audiobooks.
+**Coming next:** opening instantly; Recently Added and Most Played; a library
+refresh after a sync; then lyrics, photos and audiobooks.
 
 Inter is © The Inter Project Authors, SIL Open Font License 1.1.

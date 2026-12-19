@@ -1,0 +1,3 @@
+# The Rockbox versions (rockbox-info.txt "Version:", shell patterns) whose
+# rockbox.ipod the one in this folder can stand in for: the same source.
+ea6015e636*

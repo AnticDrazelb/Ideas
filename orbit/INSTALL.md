@@ -25,10 +25,39 @@ copies the one that matches. You don't need to know which version you have.
    - **Linux:** `sh install-orbit.sh`
 
    It shows the Rockbox version it found, copies `orbit.rock` into
-   `.rockbox/rocks/apps/`, checks the copy, and offers to add ORBIT to Rockbox's
-   **Shortcuts** menu. It changes nothing else.
+   `.rockbox/rocks/apps/`, checks the copy, offers to add ORBIT to Rockbox's
+   **Shortcuts** menu, and offers ORBIT's start-up screen (below). It changes
+   nothing else.
 3. Eject the iPod, unplug it, and open **Shortcuts → ORBIT** (or **Plugins →
    Applications → orbit**).
+
+### Straight from the Apple logo into ORBIT
+
+Two things do it:
+
+- **Settings → Open at power-on**, inside ORBIT, turned on once: Rockbox opens
+  ORBIT instead of its own menu (Rockbox 4.0 and later; 3.15 can't open a
+  plugin by itself).
+- **ORBIT's start-up screen**, in place of the Rockbox logo and version that
+  show while Rockbox starts. The installer asks *"Swap in ORBIT's start-up
+  screen?"*. Saying yes replaces `.rockbox/rockbox.ipod` (the Rockbox the iPod
+  loads) with ORBIT's build of **the same Rockbox version**, whose only change
+  is that picture. The iPod's own is kept as `.rockbox/rockbox.ipod.orbit-backup`.
+  There are builds for exactly Rockbox 4.0, 3.15 and the development build
+  `ea6015e636` (what `orbit-rockbox-ipodnano2g.zip` has, which has the start-up
+  screen built in). For any other version the installer leaves it alone.
+
+  `sh install-orbit.sh --boot` swaps it in without asking, `--no-boot` doesn't
+  ask, and `--undo-boot` puts the iPod's own back (Windows:
+  `install-orbit-windows.bat -Boot`, `-NoBoot`, `-UndoBoot`). Updating Rockbox
+  with Rockbox Utility puts Rockbox's logo back; run the installer again.
+
+  These start-up builds were tested in Rockbox's simulator, not on an iPod
+  here. If the iPod doesn't start after the swap: slide **Hold** on and
+  restart it (see *Restarting* below) to get Apple's software, or restart it
+  and hold **SELECT** and **PLAY** for disk mode; connect it and run
+  `sh install-orbit.sh --undo-boot`. How they're made, and what exactly
+  changes: [`rockbox/boot/README.md`](rockbox/boot/README.md).
 
 **Updating ORBIT:** download the new `orbit-installer.zip` and run it the same
 way. It replaces `orbit.rock` and leaves your shortcut, settings and music alone.
@@ -115,7 +144,8 @@ To make ORBIT the first thing you see whenever the iPod powers on, turn on
 **Settings → Open at power-on** inside ORBIT (Rockbox 4.0 and later, including
 this repository's build). Turning it off puts back whatever start screen Rockbox
 had before. Rockbox 3.15 can't start in a plugin, so the setting isn't there;
-the installer's **Shortcuts → ORBIT** is the quickest way in.
+the installer's **Shortcuts → ORBIT** is the quickest way in. This zip's Rockbox
+shows ORBIT's start-up picture instead of the Rockbox logo while it starts.
 
 ---
 
@@ -128,7 +158,7 @@ the installer's **Shortcuts → ORBIT** is the quickest way in.
 | **MENU** | back. In Now Playing, back to where you were |
 | **Hold MENU for a second** | leave ORBIT for Rockbox's own menus. The music keeps playing |
 | **⏯** | play/pause. With nothing playing, it carries on from where the music stopped, even after the iPod was off |
-| **Hold ⏯** (half a second) | the options for what's selected, or for the song playing: see below |
+| **Hold ⏯** (half a second) | the options for what's selected, or for the song playing: see below. The clicker ticks when they open |
 | **⏭** | opens what's selected, like the centre button (handy once that button has worn). In Now Playing: the next song; **hold** to fast-forward |
 | **⏮** | back, like MENU. In Now Playing: the previous song, or the start of this one after 3 seconds; **hold** to rewind |
 | **Wheel on Now Playing** | volume, in notches of 2 dB: 16 to a full turn, each with a click. A touch, a brush or a resting thumb changes nothing; it takes a deliberate turn |
@@ -145,14 +175,69 @@ brings up the options.
 
 | | |
 |---|---|
-| **Play Next** | the song (or album, or artist) plays straight after the one playing, ahead of anything else you queued |
+| **Play Next** | the song (or album, artist or playlist) plays straight after the one playing, ahead of anything else you queued |
 | **Add to Up Next** | it plays after everything you've queued, then the music carries on as it was. As on an iPhone |
+| **Add to Playlist…** | to one of your playlists, or a new one |
+| **Up Next** | what's coming: the songs you queued, then the rest of the album or playlist. Pick one to play it; hold ⏯ on one for **Remove from Up Next** or **Clear Up Next** |
 | **Go to Album / Go to Artist** | from a song or Now Playing |
 | **Delete Song… / Delete Album…** | asks first, on **Cancel**. See below |
 | **Sleep Timer** | 15 minutes to 2 hours, or Off. It's Rockbox's own timer: the music fades and the iPod switches off |
 | **Switch Off** | saves where the music is, then switches off. Holding ⏯ doesn't switch off while ORBIT is open (on Rockbox 3.15 it still does after about two seconds: 3.15 can't be told otherwise) |
 
 With nothing playing, Play Next and Add to Up Next just play what you picked.
+
+### Playlists
+
+**Playlists**, at the top of the home screen, has:
+- the playlists iTunes or Finder synced to the iPod, as they made them (the
+  next sync replaces them, so ORBIT doesn't change them);
+- your own: the playlist files in the iPod's `Playlists` folder (`.m3u8` or
+  `.m3u`, such as the ones Rockbox makes or ones you copy there).
+
+**New Playlist…** asks for a name: turn the wheel to a letter and press the
+centre button (or ⏭) to add it. Words start with capitals by themselves;
+⏮ takes a letter back; **Done** is at the top of the ring. It's saved as
+`Playlists/<name>.m3u8`, and can hold any song, wherever it came from.
+**Add to Playlist…** in the options adds a song, an album, an artist or the
+song playing.
+
+Holding ⏯ on one of your playlists gives **Shuffle**, **Rename…** and **Delete
+Playlist…** (which asks first); on a song in it, **Remove from Playlist**. An
+`.m3u` file ORBIT changes becomes an `.m3u8` (Unicode, so any name works),
+every line kept.
+
+Deleting a song takes it out of your playlists too. Remove duplicates points
+them at the copy it keeps.
+
+### Sound: EQ and the clicker speaker
+
+**Settings → EQ** sets Rockbox's own 10-band equaliser to one of 19 presets,
+with its curve drawn above the list:
+- **Like Beats, Like AirPods, Like AirPods Pro, Like AirPods Max**: the sound
+  of those headphones on yours. Each is the average of published measurements
+  of the real thing, from [AutoEq](https://github.com/jaakkopasanen/AutoEq)
+  (measured by Rtings, oratory1990, Innerfidelity and HypetheSonics), taken as
+  its difference from the Harman target that most good headphones aim near.
+  They're approximations, and they assume headphones of your own that are
+  fairly neutral.
+- Bass Boost and Reducer, Treble Boost and Reducer, Vocal Boost, **Loudness**
+  (what the ear loses at low volume, from the ISO 226 equal-loudness
+  contours), and Acoustic, Classical, Electronic, Hip-Hop, Jazz, Pop, R&B,
+  Rock and Spoken Word.
+- Each turns everything down a little first so the boosts can't clip.
+
+It's heard straight away on Rockbox 4.0 and later; Rockbox 3.15 applies it from
+its next start, and says so. **Off** turns the EQ off. If you'd set Rockbox's
+EQ by hand, ORBIT shows it as **Custom** and leaves it alone until you pick
+something.
+
+**Settings → Speaker** plays the music through the iPod's clicker, the little
+speaker that makes the wheel's clicks. It's tinny and quiet, as you'd expect
+from something that size, but it's music without headphones. **No
+headphones** plays on the clicker only while nothing's plugged in; **Always**
+plays on it whatever's plugged in; **Off** never. It follows the volume, stops
+when the music stops, and only plays while ORBIT is open. The wheel's clicks
+still sound over it.
 
 ### Deleting songs
 
@@ -236,6 +321,15 @@ or **Shuffle All** opens Now Playing straight away.
     that's playing, and the album that's playing;
   - Remove duplicates keeping the right copies;
   - deleted songs staying out until Rockbox's database catches up;
+  - playlists: iTunes' and the `Playlists` folder's, read whatever path style
+    their files use; playing one; the Up Next list (remove, choose, clear);
+    making one and naming it on the wheel, adding songs and albums, removing,
+    renaming, shuffling and deleting, each checked in the file itself; an
+    `.m3u` becoming an `.m3u8`; deleted and de-duplicated songs leaving them;
+  - EQ: picking a preset sets Rockbox's own equaliser exactly, and it's still
+    set after switching off and on (Rockbox's EQ code itself is checked
+    separately against each preset's curve);
+  - the clicker speaker's modes, and the music reaching it at its rate;
   - Switch Off, then ORBIT opening by itself at power-on with the song to
     carry on, coming back by itself after USB, and Rockbox's menu again once
     the setting is off;
@@ -251,9 +345,15 @@ or **Shuffle All** opens Now Playing straight away.
 - **On a real iPod,** ORBIT runs with its owner's library, covers and playback.
   Still to measure there: real frame times, and how long the library takes to
   load on the iPod's flash.
+- **Not yet tried on an iPod:** the clicker speaker and ORBIT's start-up
+  builds of Rockbox. The speaker drives the clicker's timer the way Rockbox's
+  own clicker driver does, but the simulator has no clicker, so its tests only
+  show the music reaching it at the right rate. If it misbehaves, set
+  **Speaker** to Off. If a start-up build doesn't start, see *Straight from the
+  Apple logo into ORBIT* above to put Rockbox's own back.
 - **Long lists:** an album shows its first 128 songs and an artist their first
-  128 albums; Play Next and Up Next take up to 512 songs at once. (Longer
-  lists come with playlists, next.)
+  128 albums; Play Next and Add to Up Next take up to 512 songs at once.
+  Playlists and the Up Next list show every song in them.
 - **Library size:** about 2,000 songs (1,900 on Rockbox 3.15). A full 4 GB nano
   holds around 1,000. Past that ORBIT shows the first part and says so.
 - **Cover art,** first found wins:
@@ -307,6 +407,12 @@ mkdir build && cd build
 ../tools/configure --target=ipodnano2g --type=n   # needs arm-elf-eabi-gcc on PATH
 make -j4 && make zip                              # → rockbox.zip
 ```
+
+The zip's Rockbox also has ORBIT's start-up picture: run
+`python3 /path/to/orbit/rockbox/boot/orbit-boot.py .` in the Rockbox tree before
+configuring, and build with `make VERSION=ea6015e636-orbit` (and the same for `make zip`).
+[`rockbox/boot/README.md`](rockbox/boot/README.md) has the details, and the 4.0
+and 3.15 start-up builds.
 
 To try it without an iPod, configure with `--type=s` for Rockbox's simulator.
 [`rockbox/test/`](rockbox/test/) has the automated tests that run there.

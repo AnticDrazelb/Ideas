@@ -77,42 +77,61 @@ static void grid_avg(const uint16_t *src, int gw, int gh, int *rgb)
 
 /* "Blur" for free: average the cover down to a 4x3 grid, push the saturation,
  * then stretch it back over the screen bilinearly with ordered dithering.
- * The result is the soft colour field behind Now Playing. */
-void art_backdrop(int al, uint16_t *out)
+ * The result is the soft colour field behind Now Playing. The grid is all
+ * that's kept: it's drawn out again each frame (straight onto the screen,
+ * where memory's short) rather than held as a picture. */
+enum { GW = 4, GH = 3 };
+
+void art_backdrop_grid(int al, int16_t *grid)
 {
     const uint16_t *src = al >= 0 ? lib_album_art(al) : 0;
-    enum { GW = 4, GH = 3 };
     int g[GW * GH * 3];
     if (src) grid_avg(src, GW, GH, g);
     else for (int i = 0; i < GW * GH * 3; i++) g[i] = 40;
     for (int i = 0; i < GW * GH; i++) {
         int *c = g + i * 3, avg = (c[0] + c[1] + c[2]) / 3;
-        for (int k = 0; k < 3; k++) c[k] = CLAMP(avg + (c[k] - avg) * 3 / 2, 0, 255) * 128;
+        for (int k = 0; k < 3; k++) grid[i * 3 + k] = (int16_t)(CLAMP(avg + (c[k] - avg) * 3 / 2, 0, 255) * 128);
     }
+}
+
+static const uint8_t bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+
+void art_backdrop_draw(const int16_t *g, uint16_t *out, int fade)
+{
+    uint16_t row[LCD_W];
+    fade = CLAMP(fade, 0, 256);
     for (int y = 0; y < LCD_H; y++) {
+        int x0 = 0, x1 = LCD_W;
+        uint16_t *dst = out ? out + y * LCD_W : gfx_row(y, &x0, &x1);
+        if (!dst) continue;
         int fy = ((y * 2 + 1) * GH * 128 / LCD_H) - 128;          /* Q8 grid coords */
         int y0 = CLAMP(fy >> 8, 0, GH - 2), ty = CLAMP(fy - (y0 << 8), 0, 256);
-        int shade = 150 - y * 70 / LCD_H;                           /* darker toward the bottom */
+        int shade = (150 - y * 70 / LCD_H) * fade >> 8;             /* darker toward the bottom */
         int col[GW][3];                                             /* this row, at each grid column */
         for (int gx = 0; gx < GW; gx++)
             for (int k = 0; k < 3; k++) {
                 int a = g[(y0 * GW + gx) * 3 + k], c = g[((y0 + 1) * GW + gx) * 3 + k];
                 col[gx][k] = ((a + (((c - a) * ty) >> 8)) >> 7) * shade;  /* 8.8 fixed */
             }
+        const uint8_t *bt = bayer + ((y & 3) << 2);
+#define PX(r, gg, bb, x) do { int t_ = bt[(x) & 3], r_ = MIN(255, ((r) >> 8) + (t_ >> 1)), \
+            g_ = MIN(255, ((gg) >> 8) + (t_ >> 2)), b_ = MIN(255, ((bb) >> 8) + (t_ >> 1)); \
+            row[x] = (uint16_t)(((r_ >> 3) << 11) | ((g_ >> 2) << 5) | (b_ >> 3)); } while (0)
         /* across the row: linear between grid columns, stepped not recomputed */
         int seg = LCD_W / GW, x = 0;
-        uint16_t *o = out + y * LCD_W;
-        for (int x0 = 0; x0 < GW; x0++) {
-            int x1 = MIN(x0 + 1, GW - 1), end = x0 == GW - 1 ? LCD_W : (x0 + 1) * seg + seg / 2;
-            if (x0 == 0) { for (; x < seg / 2; x++) o[x] = dither565(col[0][0] >> 8, col[0][1] >> 8, col[0][2] >> 8, x, y); }
-            if (x0 == GW - 1) { for (; x < LCD_W; x++) o[x] = dither565(col[x0][0] >> 8, col[x0][1] >> 8, col[x0][2] >> 8, x, y); break; }
-            int r = col[x0][0], gg = col[x0][1], bb = col[x0][2];
-            int dr = (col[x1][0] - r) / seg, dg = (col[x1][1] - gg) / seg, db = (col[x1][2] - bb) / seg;
+        for (int c0 = 0; c0 < GW; c0++) {
+            int c1 = MIN(c0 + 1, GW - 1), end = c0 == GW - 1 ? LCD_W : (c0 + 1) * seg + seg / 2;
+            if (c0 == 0) for (; x < seg / 2; x++) PX(col[0][0], col[0][1], col[0][2], x);
+            if (c0 == GW - 1) { for (; x < LCD_W; x++) PX(col[c0][0], col[c0][1], col[c0][2], x); break; }
+            int r = col[c0][0], gg = col[c0][1], bb = col[c0][2];
+            int dr = (col[c1][0] - r) / seg, dg = (col[c1][1] - gg) / seg, db = (col[c1][2] - bb) / seg;
             for (; x < end; x++) {
-                o[x] = dither565(r >> 8, gg >> 8, bb >> 8, x, y);
+                PX(r, gg, bb, x);
                 r += dr; gg += dg; bb += db;
             }
         }
+#undef PX
+        for (int i = x0; i < x1; i++) dst[i] = row[i];
     }
 }
 
