@@ -128,6 +128,7 @@ void player_seek(uint32_t ms) { if (qpos >= 0) plat_audio_seek(ms); }
 void player_tick(void)
 {
     if (!player_playing() || !plat_audio_ended()) return;
+    lib_played(player_track());                 /* heard to the end */
     if (repeat == PL_REPEAT_ONE) start(qpos);
     else if (qpos + 1 < qn || repeat == PL_REPEAT_ALL) player_next();
     else { playing = 0; qpos = -1; plat_audio_pause(1); }

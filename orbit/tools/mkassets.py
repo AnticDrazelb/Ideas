@@ -166,6 +166,15 @@ def i_backspace(d, S, w, h):
     d.line(S(6.6, 2.8, 10.8, 7.2), fill=0, width=lw)
     d.line(S(6.6, 7.2, 10.8, 2.8), fill=0, width=lw)
 
+def i_star(d, S, w, h):
+    import math
+    pts = []
+    for k in range(10):
+        r = 5.4 if k % 2 == 0 else 2.3
+        a = math.pi / 2 + k * math.pi / 5
+        pts += [5.5 + r * math.cos(a), 5.6 - r * math.sin(a)]
+    d.polygon(S(*pts), fill=255)
+
 ICONS = [  # name, w, h, painter   (codepoint = index + 1)
     ('I_ARTIST', 12, 12, i_artist), ('I_ALBUM', 12, 12, i_album),
     ('I_SONG', 12, 12, i_song), ('I_SHUFFLE', 12, 12, i_shuffle),
@@ -178,6 +187,7 @@ ICONS = [  # name, w, h, painter   (codepoint = index + 1)
     ('I_CHECK', 10, 9, i_check), ('I_BOLT', 5, 8, i_bolt),
     ('I_PLAYLIST', 12, 12, i_playlist), ('I_EQ', 12, 12, i_eq),
     ('I_PLUS', 12, 12, i_plus), ('I_BACKSPACE', 14, 10, i_backspace),
+    ('I_STAR', 11, 11, i_star),
 ]
 
 def raster_icons():

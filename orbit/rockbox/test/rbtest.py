@@ -434,6 +434,14 @@ def itdb_dump(lib, mount):
     return songs, lists
 
 
+def itdb_ratings(lib, mount):
+    """each song's rating as libgpod reads it (0..100, 20 a star)"""
+    r = subprocess.run([os.path.join(lib, "itunes-covers", "mkitdb"), "dump", mount],
+                       capture_output=True, text=True)
+    return {f[1]: int(f[4]) for f in (l.split("\t") for l in r.stdout.splitlines())
+            if f[0] == "T" and len(f) > 4}
+
+
 def itdb_indexes(path):
     """the master playlist's sort indexes (mhod 52) and their letter tables
     (mhod 53), raw, from each list of playlists in an iTunesDB"""
@@ -939,12 +947,13 @@ def run(simdir, dbtool, lib, out, big=None):
         plf = lambda name: os.path.join(pldir, name)
         ptext = lambda name: (open(plf(name), "rb").read().decode("utf-8", "replace")
                               if os.path.exists(plf(name)) else None)
-        lists = ["New Playlist…", "Late Night", "Mac Mix", "Road Trip"]
+        smart = ["Recently Added", "Most Played", "Recently Played", "Top Rated"]
+        lists = ["New Playlist…"] + smart + ["Late Night", "Mac Mix", "Road Trip"]
         sim.back_home()
         ps = sim.last(r"^playlists itunes=(\d+) own=(\d+)")
         sim.open("Playlists")
         pls = sim.labels()
-        rep.check("Playlists: iTunes' own (Road Trip) and the files in /Playlists, by name",
+        rep.check("Playlists: the smart ones, then iTunes' own (Road Trip) and the files in /Playlists, by name",
                   ps and ps.groups() == ("1", "2") and pls == lists, "%s / %s" % (ps and ps.group(0), pls))
         sim.lcd("20-playlists")
         want = dict(exp["playlists"], **{"Road Trip": exp["road_trip"]})
@@ -1102,7 +1111,7 @@ def run(simdir, dbtool, lib, out, big=None):
         pls = sim.labels()
         rep.check("Rename…: typed on the wheel (words start with capitals), and the file follows",
                   w0 and w0[:2] == ("Rename", 1) and typed == ["G", "Gy", "Gym"] and rn and rn.group(1) == "Gym"
-                  and w and w[:3] == ("Playlists", 1, "Gym") and pls == ["New Playlist…", "Gym"] + lists[1:]
+                  and w and w[:3] == ("Playlists", 5, "Gym") and pls == lists[:5] + ["Gym"] + lists[5:]
                   and ptext("Gym.m3u8") == txt and not os.path.exists(plf("Playlist 1.m3u8")),
                   "%s / %s / %s / %s" % (w0, typed, w, pls))
 
@@ -1152,6 +1161,64 @@ def run(simdir, dbtool, lib, out, big=None):
         sim.key(SELECT, gap=0.8)
         sim.wait(r"^shuffle on=0$", n, 3)
 
+        # ---------------------------------------------------- plays and stars: smart playlists, and iTunes
+        st = sim.last(r"^stats songs=(\d+) matched=(\d+) play_counts=(\d) entry=(\d+) made=(\d)$")
+        rep.check("iTunes' plays and stars read, with the iPod's Play Counts",
+                  st and int(st.group(1)) == len(songs0) and int(st.group(2)) > len(songs0) // 2
+                  and st.group(3) == "1" and st.group(5) == "0", st and st.group(0))
+        front = by_title.get("Front", "?")
+        before, _ = itdb_dump(lib, sim.disk)
+        sim.back_home()
+        sim.open("Albums")
+        sim.open("Weatherglass")
+        n = sim.open("Front")
+        m = sim.wait(r"^stats played track=\d+ plays=(\d+) saved=(\d) title=Front$", n, 40)
+        sim.act(PLAY, r"^toggle playing=0")             # (every song heard counts)
+        time.sleep(0.6)
+        after, _ = itdb_dump(lib, sim.disk)
+        rep.check("a song heard counts a play, kept where iTunes reads it (libgpod: one more)",
+                  m and m.group(2) == "1" and before and after and after[front][1] == before[front][1] + 1,
+                  "%s / %s -> %s / %s" % (m and m.group(0), before and before.get(front), after and after.get(front),
+                  [l for l in sim.read()[n:] if l.startswith(("stats", "now ", "play ", "stopped", "toggle"))][:10]))
+        lastp = sim.last(r"^stats played track=\d+ plays=\d+ saved=\d title=(.*)$")
+        sim.back_home()
+        sim.open("Playlists")
+        labs = sim.labels()
+        rep.check("Playlists: New Playlist…, then the smart playlists",
+                  labs[:5] == ["New Playlist…", "Recently Added", "Most Played", "Recently Played", "Top Rated"], labs[:6])
+        sim.open("Recently Played")
+        w = sim.where()
+        rep.check("Recently Played: the song heard last, first", w and w[0] == "Recently Played" and lastp
+                  and w[1] == 0 and w[2] == lastp.group(1), "%s / %s" % (w, lastp and lastp.group(1)))
+        sim.key(MENU, gap=0.8)
+        sim.open("Most Played")
+        top = max(after.values(), key=lambda v: v[1]) if after else None
+        w = sim.where()
+        rep.check("Most Played: the most played first", w and w[0] == "Most Played" and top and w[2] == top[0],
+                  "%s / %s" % (w, top))
+        sim.back_home()
+        sim.open("Albums")
+        sim.open("Weatherglass")
+        sim.select_row("Front")
+        sim.option("Rate Song…")
+        w0 = sim.where()
+        sim.select_row("4", up_first=True)
+        n = sim.mark()
+        sim.key(SELECT, gap=0.8)
+        r = sim.wait(r"^stats rated track=\d+ stars=4$", n, 3)
+        rt = itdb_ratings(lib, sim.disk)
+        rep.check("Rate Song… (hold ⏯): 4 stars, kept where iTunes reads it (libgpod: 80)",
+                  w0 and w0[0] == "Rate Song" and w0[2] == "0" and r and rt.get(front) == 80,
+                  "%s / %s / %s" % (w0, r and r.group(0), rt.get(front)))
+        sim.back_home()
+        sim.open("Playlists")
+        sim.open("Top Rated")
+        labs = sim.labels()
+        rep.check("Top Rated lists it", "Front" in labs, labs)
+        sim.lcd("16b-top-rated")
+        songs0, lists0 = itdb_dump(lib, sim.disk)        # as they are now: plays have been counted
+        pc_now = open(os.path.join(itunes, "Play Counts"), "rb").read()
+
         # ---------------------------------------------------- deleting a song iTunes synced
         sim.back_home()
         sim.open("Albums")
@@ -1179,7 +1246,8 @@ def run(simdir, dbtool, lib, out, big=None):
         want = {p: v for p, v in songs0.items() if p != baro}
         rep.check("libgpod reads the new list: every other song, each with its play count",
                   songs1 == want and list(songs1) == list(want),
-                  songs1 and "%d songs" % len(songs1))
+                  songs1 and "%d songs; differ: %s" % (len(songs1), [(p, want.get(p), songs1.get(p)) for p in
+                  list(want) + list(songs1) if want.get(p) != songs1.get(p)][:6]))
         gone = lambda l: [p for p in l if p != baro]
         rep.check("and the playlists without it: iTunes' own, and those made on the iPod",
                   lists1 and lists1.get("Road Trip") == gone(lists0["Road Trip"])
@@ -1199,7 +1267,7 @@ def run(simdir, dbtool, lib, out, big=None):
         lf = lambda *p: open(os.path.join(*p), "rb").read()
         rep.check("the files as they were are kept, as backups",
                   os.path.exists(bak("iTunesDB")) and lf(bak("iTunesDB")) == lf(orig)
-                  and lf(bak("Play Counts")) == lf(lib, "iPod_Control", "iTunes", "Play Counts")
+                  and lf(bak("Play Counts")) == pc_now
                   and lf(bak("OTGPlaylistInfo_1")) == lf(lib, "iPod_Control", "iTunes", "OTGPlaylistInfo_1")
                   and not any(f.endswith(".orbit-new") for f in os.listdir(itunes)), sorted(os.listdir(itunes)))
 

@@ -178,17 +178,21 @@ measured on hardware.
 **Done:**
 - The interface, end to end:
   - home with a live now-playing card, artists, an album carousel, album track
-    lists, and all songs with accelerated scrolling and a fast-scroll letter
+    lists, and all songs with accelerated scrolling, a fast-scroll letter, and
+    a letter a click when spun fast
   - Now Playing (blurred backdrop, volume in notches, scrubbing, hold ⏮ ⏭ to
     rewind and fast-forward), always one press from home
   - settings (shuffle, repeat, EQ, Gramophone mode, accent colour, wheel
-    clicks, reduce motion, open at power-on, remove duplicates), hold, and toasts
+    clicks, reduce motion, open at power-on, remove duplicates), toasts, and a
+    lock screen on hold (the time, the battery, the song)
   - options on hold ⏯: Play Next and Add to Up Next (in iPhone order: Play Next
     goes first, Up Next after everything queued), Add to Playlist, the Up Next
     list itself (pick, remove, clear), Go to Album or Artist, Delete a song, an
     album or a playlist, a sleep timer, and Switch Off
   - playlists: iTunes' own, and the iPod's `Playlists` folder, where new ones
-    are made, named on the wheel, added to, renamed, shuffled and deleted
+    are made, named on the wheel, added to, renamed, shuffled and deleted;
+    and smart playlists (Recently Added, Most Played, Recently Played, Top
+    Rated, `src/smart.c`) kept up to date as you play and rate
   - EQ presets drawn as curves, among them "Like Beats" and "Like AirPods"
     fitted from published measurements (`tools/eqfit.py`, data from AutoEq)
   - a start-up picture, the same one Rockbox shows at power-on in ORBIT's build
@@ -211,6 +215,8 @@ measured on hardware.
     iPod (`iTunesDB`, its sorted indexes, its playlists, the Play Counts and
     On-The-Go playlists), with the old files kept as `*.orbit-backup`, so the
     next sync with iTunes or Finder finds the iPod consistent
+  - plays and star ratings kept in the iPod's `Play Counts` file, as Apple's
+    iPod software keeps them, so the next sync adds them to iTunes or Finder
   - Remove duplicates: of each set of copies (same album, number, title and
     length) it keeps the one iTunes knows, else the best bitrate
   - the iPod's absolute wheel position
@@ -219,7 +225,7 @@ measured on hardware.
     behaviour on each, and an installer that reads which one the iPod runs
 - Automated tests in Rockbox's own nano 2G simulator, which is real Rockbox
   firmware compiled for a PC (`rockbox/test/`), on 3.15, 4.0, the development
-  build and the 17 December 2026 daily build, 93 checks each (89 on 3.15):
+  build and the 17 December 2026 daily build, 125 checks each (121 on 3.15):
   - the library, every way a cover can be stored (checked pixel by pixel),
     iTunes artwork, playback, seeking, shuffle, repeat, volume, the end of an
     album, leaving and re-entering, resuming after power-off, booting straight
@@ -228,6 +234,8 @@ measured on hardware.
     the sleep timer, deleting songs and albums with the iPod's iTunes files
     read back by libgpod, Remove duplicates, Switch Off, opening at power-on,
     and coming back after USB
+  - plays and star ratings written where iTunes reads them (checked with
+    libgpod), and the smart playlists
   - a 2,400-song library under the iPod's real memory budget
 - Tests of the core itself (`tools/coretest.js`, on the WebAssembly build) for
   what the simulator can't do: finger positions on the wheel, so jitter and
@@ -238,7 +246,7 @@ library, art and playback. Still to measure there: the real frame times (the
 numbers above are instruction counts) and how long the library takes to load from
 its flash.
 
-**Coming next:** opening instantly; Recently Added and Most Played; a library
-refresh after a sync; then lyrics, photos and audiobooks.
+**Coming next:** opening instantly; a library refresh after a sync; search;
+then lyrics, photos and audiobooks.
 
 Inter is © The Inter Project Authors, SIL Open Font License 1.1.

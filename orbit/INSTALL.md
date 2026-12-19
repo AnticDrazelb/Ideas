@@ -18,9 +18,11 @@ copies the one that matches. You don't need to know which version you have.
 
 1. Plug in the iPod while Rockbox is running, so it shows up as a drive.
 2. Unzip `orbit-installer.zip` on your computer and run the installer:
-   - **Mac:** double-click `install-orbit-mac.command`. If macOS says it's from an
-     unidentified developer, right-click it, choose **Open**, then **Open** again.
-     Or in Terminal: `sh install-orbit.sh`
+   - **Mac:** double-click `install-orbit-mac.command`. If macOS won't open it
+     (it isn't from the App Store or a known developer): on macOS 15 and later,
+     open **System Settings → Privacy & Security**, scroll down and click
+     **Open Anyway**; on older macOS, right-click it, choose **Open**, then
+     **Open** again. Or in Terminal: `sh install-orbit.sh`
    - **Windows:** double-click `install-orbit-windows.bat`
    - **Linux:** `sh install-orbit.sh`
 
@@ -153,7 +155,7 @@ shows ORBIT's start-up picture instead of the Rockbox logo while it starts.
 
 | | |
 |---|---|
-| **Slide around the wheel** | scroll. Faster turns go further, and a letter shows while you fly through long lists |
+| **Slide around the wheel** | scroll. Faster turns go further, and a letter shows while you fly through long lists. Spin fast (about three turns a second) in Songs or Artists and each click jumps to the next letter |
 | **Centre button** | open, play |
 | **MENU** | back. In Now Playing, back to where you were |
 | **Hold MENU for a second** | leave ORBIT for Rockbox's own menus. The music keeps playing |
@@ -163,7 +165,7 @@ shows ORBIT's start-up picture instead of the Rockbox logo while it starts.
 | **⏮** | back, like MENU. In Now Playing: the previous song, or the start of this one after 3 seconds; **hold** to rewind |
 | **Wheel on Now Playing** | volume, in notches of 2 dB: 16 to a full turn, each with a click. A touch, a brush or a resting thumb changes nothing; it takes a deliberate turn |
 | **Centre button on Now Playing** | scrub: the wheel moves through the song, 3 seconds a notch (further when you turn fast). It jumps when you stop turning; if you don't turn, nothing changes. MENU cancels |
-| **Hold switch** | locks everything |
+| **Hold switch** | locks everything, and shows the lock screen: the time, the battery and the song playing |
 
 The wheel clicks through the iPod's built-in clicker, as Apple's software does.
 Turn that off in ORBIT's **Settings → Wheel clicks**.
@@ -178,6 +180,7 @@ brings up the options.
 | **Play Next** | the song (or album, artist or playlist) plays straight after the one playing, ahead of anything else you queued |
 | **Add to Up Next** | it plays after everything you've queued, then the music carries on as it was. As on an iPhone |
 | **Add to Playlist…** | to one of your playlists, or a new one |
+| **Rate Song…** | one to five stars, or No Rating. It goes back to iTunes or Finder at the next sync (see *Plays and ratings* below) |
 | **Up Next** | what's coming: the songs you queued, then the rest of the album or playlist. Pick one to play it; hold ⏯ on one for **Remove from Up Next** or **Clear Up Next** |
 | **Go to Album / Go to Artist** | from a song or Now Playing |
 | **Delete Song… / Delete Album…** | asks first, on **Cancel**. See below |
@@ -208,6 +211,23 @@ every line kept.
 
 Deleting a song takes it out of your playlists too. Remove duplicates points
 them at the copy it keeps.
+
+Four **smart playlists** come first, kept up to date as you listen:
+**Recently Added** (the newest 100 songs, by when iTunes added them),
+**Most Played** (the top 25), **Recently Played** (the last 50) and **Top
+Rated** (4 and 5 stars). They're worked out from what iTunes knows plus what
+you've played and rated on the iPod since.
+
+### Plays and ratings go back to iTunes
+
+A song counts as played once you've heard 90% of it, while ORBIT is open (not
+in Rockbox's own menus). ORBIT keeps the plays and
+your ratings in the iPod's `iTunes/Play Counts` file, the way Apple's own iPod
+software does. At the next sync, iTunes or Finder adds them to your library,
+so its play counts, Recently Played and Top Rated playlists include what you
+played on the iPod, then deletes the file. ORBIT makes a new one when it next
+opens. Only songs synced by iTunes or Finder can be rated (Rate Song… only
+shows for those).
 
 ### Sound: EQ and Gramophone mode
 
@@ -297,7 +317,7 @@ or **Shuffle All** opens Now Playing straight away.
   daily build of 17 December 2026 (`406411b`),** each in Rockbox's own nano 2G
   simulator (real Rockbox firmware, built for the desktop). The daily build ran
   the development `orbit.rock` unchanged, as your iPod would. An automated run
-  of 93 checks passes on each (89 on 3.15, which can't start in a plugin):
+  of 125 checks passes on each (121 on 3.15, which can't start in a plugin):
   - the library read from Rockbox's database;
   - cover art stored every way there is, each compared pixel by pixel with the
     original picture, including artwork iTunes keeps in its own database;
@@ -333,6 +353,9 @@ or **Shuffle All** opens Now Playing straight away.
     set after switching off and on (Rockbox's EQ code itself is checked
     separately against each preset's curve);
   - Gramophone mode's settings, and the music reaching the clicker at its rate;
+  - plays and ratings: a song heard counts a play and a rating is kept, both
+    read back by libgpod (what iTunes alternatives sync with) as iTunes would;
+    the smart playlists in the right order;
   - Switch Off, then ORBIT opening by itself at power-on with the song to
     carry on, coming back by itself after USB, and Rockbox's menu again once
     the setting is off;
@@ -351,7 +374,9 @@ or **Shuffle All** opens Now Playing straight away.
 - **Gramophone mode** has played on a real iPod; 0.4.1 makes it louder.
   **Not yet tried on an iPod:** ORBIT's start-up builds of Rockbox. If one
   doesn't start, see *Straight from the Apple logo into ORBIT* above to put
-  Rockbox's own back.
+  Rockbox's own back. Plays and ratings reaching iTunes are checked with
+  libgpod, which reads the file as iTunes does, but not yet with iTunes
+  itself.
 - **Long lists:** an album shows its first 128 songs and an artist their first
   128 albums; Play Next and Add to Up Next take up to 512 songs at once.
   Playlists and the Up Next list show every song in them.

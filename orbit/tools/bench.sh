@@ -5,7 +5,7 @@
 set -e
 cd "$(dirname "$0")/.."
 mkdir -p build/bench
-SRC="src/gfx.c src/fx.c src/art.c src/player.c src/ui.c src/assets.c src/rt.c src/sim.c tools/bench.c"
+SRC="src/gfx.c src/fx.c src/art.c src/player.c src/ui.c src/smart.c src/assets.c src/rt.c src/sim.c tools/bench.c"
 count() {   # every instruction becomes its own translation block; count executions
   qemu-arm -one-insn-per-tb -d nochain,exec -D /dev/stderr "$1" 2>&1 >/dev/null | grep -c '^Trace'
 }

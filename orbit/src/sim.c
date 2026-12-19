@@ -8,6 +8,7 @@
 #include "lib.h"
 #include "plat.h"
 #include "player.h"
+#include "smart.h"
 
 #ifdef __wasm__
 #define EXPORT(name) __attribute__((export_name(#name)))
@@ -81,6 +82,8 @@ static const album_t albums[] = {
 #define MAXT 256
 static int ntracks, track_cat[MAXT], track_no[MAXT], track_copy[MAXT];
 static uint32_t track_ms[MAXT];
+static int track_stars[MAXT], track_plays[MAXT];        /* what "iTunes" knows of your listening */
+static uint32_t listen_clock = 3000000;
 static int nalb, alb_cat[NALB], alb_live[NALB];        /* live album -> catalogue, and back (-1: gone) */
 static int nart, art_cat[NART], art_live[NART];
 static uint16_t art[NALB][ART * ART];
@@ -109,6 +112,20 @@ int lib_track_album(int t)      { return t >= 0 && t < ntracks ? alb_live[track_
 int lib_track_no(int t)         { return t >= 0 && t < ntracks ? track_no[t] : 0; }
 uint32_t lib_track_ms(int t)    { return t >= 0 && t < ntracks ? track_ms[t] : 0; }
 int lib_track_rank(int t)       { return t >= 0 && t < ntracks && !track_copy[t]; }   /* the original beats a copy */
+/* the copies aren't iTunes', so they can't be rated */
+int lib_track_stars(int t)      { return t >= 0 && t < ntracks && !track_copy[t] ? track_stars[t] : -1; }
+int lib_rate(int t, int stars)
+{
+    if (lib_track_stars(t) < 0 || stars < 0 || stars > 5) return -1;
+    track_stars[t] = stars;
+    smart_rated(t, stars, track_plays[t]);
+    return stars;
+}
+void lib_played(int t)
+{
+    if (t < 0 || t >= ntracks) return;
+    smart_played(t, ++listen_clock, ++track_plays[t]);
+}
 
 int lib_artist_albums(int a, int *out, int max)
 {
@@ -147,6 +164,7 @@ int lib_delete(const int *ids, int n)
         map[t] = k;
         track_cat[k] = track_cat[t]; track_no[k] = track_no[t];
         track_copy[k] = track_copy[t]; track_ms[k] = track_ms[t];
+        track_stars[k] = track_stars[t]; track_plays[k] = track_plays[t];
         k++;
     }
     int gone = ntracks - k;
@@ -154,6 +172,7 @@ int lib_delete(const int *ids, int n)
     relive();
     player_renumber(map);
     playlists_renumber(map);
+    smart_renumber(map);
     return gone;
 }
 
@@ -455,6 +474,18 @@ EXPORT(sim_init_with) void sim_init_with(int flags)
     relive();
     make_playlists();
     paint_covers();
+    /* a listening history: later albums added later, some songs played
+     * and rated */
+    smart_reset();
+    for (int t = 0; t < ntracks; t++) {
+        uint32_t h = hash((uint32_t)t * 2654435761u + 99u);
+        if (!track_copy[t]) {
+            track_plays[t] = h % 3 ? (int)(h >> 8) % 23 : 0;
+            track_stars[t] = h % 5 == 1 ? 5 : h % 5 == 2 ? 4 : h % 7 == 3 ? 3 : 0;
+        }
+        smart_offer(t, 1000000u + (uint32_t)track_cat[t] * 1440u + (uint32_t)track_no[t],
+                    track_plays[t] ? 2000000u + (h >> 4) % 900000u : 0, track_plays[t], track_stars[t]);
+    }
     orbit_init();
 }
 EXPORT(sim_init) void sim_init(void) { sim_init_with(0); }

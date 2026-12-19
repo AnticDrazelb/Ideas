@@ -33,7 +33,7 @@ static int dump(const char *mount)
     if (!db) { fprintf(stderr, "parse: %s\n", err ? err->message : "?"); return 1; }
     for (GList *l = db->tracks; l; l = l->next) {
         Itdb_Track *t = l->data;
-        printf("T\t%s\t%s\t%u\n", t->ipod_path, t->title ? t->title : "", t->playcount);
+        printf("T\t%s\t%s\t%u\t%u\n", t->ipod_path, t->title ? t->title : "", t->playcount, t->rating);
     }
     for (GList *l = db->playlists; l; l = l->next) {
         Itdb_Playlist *pl = l->data;

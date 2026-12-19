@@ -17,6 +17,7 @@
 #include "orbit.h"
 #include "lib.h"
 #include "player.h"
+#include "smart.h"
 #include "plat.h"
 
 /* ORBIT draws each frame whole, straight into Rockbox's own frame buffer
@@ -744,7 +745,9 @@ void player_play(const int *ids, int n, int first)
     n = got;
     q_owned = true;
     q_expect = start; q_ins = -1;
+    bool was_paused = (rb->audio_status() & AUDIO_STATUS_PAUSE) != 0;
     rb->playlist_start(start, 0, 0);
+    if (was_paused) rb->audio_resume();    /* 3.15 starts a new queue paused if the music was */
     queue_save();
 #else
     for (int i = 0; i < n; i++) qbuf[i] = ids[i];
@@ -2537,6 +2540,228 @@ static void itfile(int k, char *buf, int len, const char *suffix)
     else rb->snprintf(buf, len, ITDB_DIR "/iTunes/OTGPlaylistInfo_%d%s", k - 2, suffix);
 }
 
+/* ------------------------------------------------------------------ listening
+ * Plays and ratings, for the smart playlists and for iTunes: iTunes' own
+ * counts and stars (iTunesDB), plus what's happened on the iPod since the
+ * last sync, kept where the iPod's own software keeps it: Play Counts, an
+ * entry a song in iTunes' order. iTunes adds those to its library at the
+ * next sync, then deletes the file; ORBIT makes a new one when it's gone. */
+#define NO_IDX 0xffff
+static uint16_t *it_idx, *it_pr;        /* per track: its place in iTunes' list; plays << 3 | stars */
+static bool pc_ok;                      /* Play Counts there, matching iTunes' list */
+static uint32_t pc_hl, pc_el;           /* its header's and entries' lengths */
+#define MAC_EPOCH 2082844800u           /* iTunes counts seconds (local time) from 1904 */
+#define PC_TMP ".orbit-tmp"
+
+static uint32_t mac_now(void) { return (uint32_t)rb->mktime(rb->get_time()) + MAC_EPOCH; }
+static void put32(unsigned char *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
+
+static struct { int fd, len, pos; bool err; unsigned char b[1024]; } PB;
+static bool pc_next(unsigned char *e)
+{
+    for (uint32_t j = 0; j < pc_el; j++) {
+        if (PB.pos == PB.len) { PB.len = rb->read(PB.fd, PB.b, sizeof PB.b); PB.pos = 0; if (PB.len <= 0) { PB.len = 0; return false; } }
+        e[j] = PB.b[PB.pos++];
+    }
+    return true;
+}
+static void pc_put(const unsigned char *e, int n)
+{
+    for (int j = 0; j < n; j++) {
+        if (PB.len == (int)sizeof PB.b) { PB.err |= rb->write(PB.fd, PB.b, PB.len) != PB.len; PB.len = 0; }
+        PB.b[PB.len++] = e[j];
+    }
+}
+
+/* every song's plays and stars, afresh: at the start, and after a delete */
+static void stats_scan(void)
+{
+    smart_reset();
+    pc_ok = false;
+    for (int t = 0; t < ntrk; t++) { it_idx[t] = NO_IDX; it_pr[t] = 0; }
+    int fd = rb->open(ITDB_FILE, O_RDONLY);
+    if (fd < 0) return;
+    static char name[MAX_PATH], tmp[MAX_PATH], fpath[256];
+    itfile(1, name, sizeof name, "");
+    itfile(1, tmp, sizeof tmp, PC_TMP);
+    /* Play Counts read alongside the list; or, if there's none, a new one
+     * written alongside, with iTunes' stars (an entry holds a song's stars) */
+    int pc = rb->open(name, O_RDONLY), out = -1;
+    uint32_t pc_n = 0;
+    bool had = pc >= 0;
+    PB.len = PB.pos = 0; PB.err = false;
+    if (had) {
+        unsigned char h[16];
+        long size = file_size(pc);
+        bool ok = rb->read(pc, h, 16) == 16 && !rb->memcmp(h, "mhdp", 4);
+        pc_hl = le32(h + 4); pc_el = le32(h + 8); pc_n = le32(h + 12);
+        ok = ok && pc_hl >= 16 && pc_el >= 8 && pc_el <= 256 && pc_n <= 100000 &&
+             size >= (long)(pc_hl + pc_el * pc_n) && rb->lseek(pc, pc_hl, SEEK_SET) == (off_t)pc_hl;
+        if (!ok) { rb->close(pc); pc = -1; TRACE("stats play counts unexpected"); }
+        PB.fd = pc;
+    } else {
+        pc_hl = 0x60; pc_el = 0x1c;
+        out = rb->open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        unsigned char hd[0x60];
+        rb->memset(hd, 0, sizeof hd);
+        rb->memcpy(hd, "mhdp", 4); put32(hd + 4, 0x60); put32(hd + 8, 0x1c);
+        PB.fd = out;
+        if (out >= 0) pc_put(hd, sizeof hd);
+    }
+    uint32_t ntr = 0, i = 0;
+    int matched = 0;
+    rd_open(fd, 0, BIG);
+    if (rd_tag("mhbd")) {
+        uint32_t hl = rd_le(4); rd_skip(12); uint32_t nch = rd_le(4);
+        long pos = hl;
+        for (uint32_t c = 0; c < nch; c++) {
+            rd_at(pos);
+            if (!rd_tag("mhsd")) break;
+            uint32_t shl = rd_le(4), stotal = rd_le(4), type = rd_le(4);
+            if (type == 1) {
+                rd_at(pos + shl);
+                if (!rd_tag("mhlt")) break;
+                uint32_t lhl = rd_le(4);
+                ntr = rd_le(4);
+                long p = pos + shl + lhl;
+                for (i = 0; i < ntr; i++) {
+                    rd_at(p);
+                    if (!rd_tag("mhit")) break;
+                    uint32_t thl = rd_le(4), ttotal = rd_le(4), nmhod = rd_le(4);
+                    rd_at(p + 31); int rating = rd_byte();
+                    rd_at(p + 80); uint32_t plays = rd_le(4);
+                    rd_at(p + 88); uint32_t played = rd_le(4);
+                    rd_at(p + 104); uint32_t added = rd_le(4);
+                    fpath[0] = 0;
+                    long q = p + thl;
+                    for (uint32_t k = 0; k < nmhod && q < p + (long)ttotal; k++) {
+                        rd_at(q);
+                        if (!rd_tag("mhod")) break;
+                        rd_le(4); uint32_t mtotal = rd_le(4), mtype = rd_le(4);
+                        if (mtype == 2) { itdb_string(q, fpath, sizeof fpath); break; }
+                        if (mtotal < 12) break;
+                        q += mtotal;
+                    }
+                    unsigned char e[256];
+                    if (pc >= 0) {
+                        if (!pc_next(e)) { rb->close(pc); pc = -1; }
+                        else {
+                            plays += le32(e);
+                            if (le32(e + 4) > played) played = le32(e + 4);
+                            if (pc_el >= 16) rating = (int)MIN(le32(e + 12), 100u);
+                        }
+                    } else if (out >= 0) {
+                        rb->memset(e, 0, 0x1c);
+                        put32(e + 12, (uint32_t)rating);
+                        pc_put(e, 0x1c);
+                    }
+                    int t = fpath[0] ? track_of_path(fpath) : -1;
+                    if (t >= 0 && it_idx[t] == NO_IDX && i < NO_IDX) {
+                        int stars = MIN(rating / 20, 5);
+                        it_idx[t] = (uint16_t)i;
+                        it_pr[t] = (uint16_t)(MIN(plays, 8191u) << 3 | (unsigned)stars);
+                        smart_offer(t, added, played, (int)plays, stars);
+                        matched++;
+                    }
+                    if ((i & 63) == 63) rb->yield();
+                    if (ttotal < thl || !ttotal) break;
+                    p += ttotal;
+                }
+                break;
+            }
+            if (!stotal) break;
+            pos += stotal;
+        }
+    }
+    rb->close(fd);
+    bool whole = ntr && i == ntr;
+    if (pc >= 0) { rb->close(pc); pc_ok = whole && pc_n == ntr; }
+    else if (out >= 0) {
+        if (PB.len) PB.err |= rb->write(out, PB.b, PB.len) != PB.len;
+        unsigned char nb[4]; put32(nb, ntr);
+        bool ok = whole && !PB.err && rb->lseek(out, 12, SEEK_SET) == 12 && rb->write(out, nb, 4) == 4;
+        rb->close(out);
+        if (ok && rb->rename(tmp, name) >= 0) pc_ok = true; else rb->remove(tmp);
+    }
+    TRACE("stats songs=%lu matched=%d play_counts=%d entry=%lu made=%d", (unsigned long)ntr, matched,
+          pc_ok, (unsigned long)pc_el, !had && pc_ok);
+}
+
+/* a song's entry in Play Counts: a play now, and/or its stars (-1 keep) */
+static bool pc_update(int t, bool play, int stars, uint32_t now)
+{
+    if (!pc_ok || t < 0 || t >= ntrk || it_idx[t] == NO_IDX || (stars >= 0 && pc_el < 16)) return false;
+    static char name[MAX_PATH];
+    itfile(1, name, sizeof name, "");
+    int fd = rb->open(name, O_RDWR);
+    if (fd < 0) { pc_ok = false; return false; }
+    unsigned char e[16];
+    int len = pc_el < 16 ? 8 : 16;
+    off_t at = (off_t)(pc_hl + (uint32_t)it_idx[t] * pc_el);
+    bool ok = rb->lseek(fd, at, SEEK_SET) == at && rb->read(fd, e, len) == len;
+    if (ok) {
+        if (play) { put32(e, le32(e) + 1); put32(e + 4, now); }
+        if (stars >= 0) put32(e + 12, (uint32_t)stars * 20);
+        ok = rb->lseek(fd, at, SEEK_SET) == at && rb->write(fd, e, len) == len;
+    }
+    rb->close(fd);
+    return ok;
+}
+
+int lib_track_stars(int t)
+{
+    return pc_ok && pc_el >= 16 && t >= 0 && t < ntrk && it_idx[t] != NO_IDX ? it_pr[t] & 7 : -1;
+}
+
+int lib_rate(int t, int stars)
+{
+    if (lib_track_stars(t) < 0 || stars < 0 || stars > 5) return -1;
+    if (!pc_update(t, false, stars, 0)) { orbit_hint("Couldn't save the rating"); return -1; }
+    it_pr[t] = (uint16_t)((it_pr[t] & ~7u) | (unsigned)stars);
+    smart_rated(t, stars, it_pr[t] >> 3);
+    TRACE("stats rated track=%d stars=%d", t, stars);
+    return stars;
+}
+
+void lib_played(int t) { (void)t; }      /* counted as it plays: stats_tick() */
+
+/* A play counts once the song's 90% heard, or it ends (once more if it
+ * starts over). Only while ORBIT's open. */
+static int st_track = -1;                 /* (renumbered with the library) */
+static bool st_counted;
+static unsigned long st_elapsed, st_len;
+static void stats_count(int t);
+static void stats_tick(void)
+{
+    struct mp3entry *id3 = (rb->audio_status() & AUDIO_STATUS_PLAY) ? rb->audio_current_track() : NULL;
+    int t = id3 ? player_track() : -1;
+    if (t != st_track) {
+        /* the one before went on to the next, or stopped, at its very end */
+        if (st_track >= 0 && st_track < ntrk && !st_counted && st_len && st_elapsed + 2000 >= st_len)
+            stats_count(st_track);
+        else if (st_track >= 0 && !st_counted)
+            TRACE("stats left track=%d at=%lu of=%lu", st_track, st_elapsed, st_len);
+        st_track = t; st_counted = false; st_elapsed = st_len = 0;
+    }
+    if (t < 0 || t >= ntrk || !id3->length) return;
+    unsigned long e = id3->elapsed;
+    if (st_counted && e + 5000 < st_elapsed) st_counted = false;
+    st_elapsed = e; st_len = id3->length;
+    if (st_counted || e < id3->length / 10 * 9) return;
+    st_counted = true;
+    stats_count(t);
+}
+
+static void stats_count(int t)
+{
+    int plays = MIN((it_pr[t] >> 3) + 1, 8191);
+    it_pr[t] = (uint16_t)(plays << 3 | (it_pr[t] & 7));
+    uint32_t now = mac_now();
+    bool saved = pc_update(t, true, -1, now);
+    smart_played(t, now, plays);
+    TRACE("stats played track=%d plays=%d saved=%d title=%s", t, plays, saved, lib_track(t));
+}
+
 /* swap the new files in, keeping the old ones as backups; safe to repeat */
 static void commit_finish(uint32_t mask)
 {
@@ -3500,11 +3725,13 @@ int lib_delete(const int *ids, int n)
         dead_add(gone_h, ngone, (struct dead *)work, work_size / sizeof(struct dead));
         queue_drop_gone();
         int *map = library_drop_gone(work);
+        if (st_track >= 0) st_track = map[st_track];   /* the same song: don't count it again */
         for (int i = 0; i < ngone; i++) if (redir[i].to >= 0) redir[i].to = map[redir[i].to];
         redir_sort(redir, ngone);
         /* iTunes' playlists have changed; yours lose the songs too, or
          * have the copy that's still here instead */
         playlists_scan(redir, ngone);
+        stats_scan();                        /* iTunes' list has changed: places, counts */
     }
     TRACE("deleted n=%d failed=%d unreadable=%d", done, failed, unreadable);
     boost(false);
@@ -4198,13 +4425,15 @@ enum plugin_status plugin_start(const void *parameter)
     art_state = take(maxalb);
     if (!decode_buf || !art_px[ART_SLOTS - 1] || !art_state) { rb->splash(HZ * 2, "ORBIT: not enough memory"); return PLUGIN_ERROR; }
     /* split the rest: per track a 16 B record, 2 B to find it by its file,
-     * 4 B for its iTunes id, 4 B of queue (8 B on 3.15, where ORBIT keeps
+     * 4 B for its iTunes id, 4 B for its plays and stars, 4 B of queue (8 B on 3.15, where ORBIT keeps
      * the shuffled order too), and in the string space ~36 B of title and
      * 4 B for a playlist that lists it */
-    maxtrk = MIN(ORBIT_MAX_TRACKS, (int)(pool_left / (OLD_API ? 70 : 66)));
+    maxtrk = MIN(ORBIT_MAX_TRACKS, (int)(pool_left / (OLD_API ? 74 : 70)));
     trk = take(maxtrk * sizeof *trk);
     by_path = take(maxtrk * sizeof *by_path);
     tid_of = take(maxtrk * sizeof *tid_of);
+    it_idx = take(maxtrk * sizeof *it_idx);
+    it_pr = take(maxtrk * sizeof *it_pr);
     qbuf = take(maxtrk * sizeof(int) + maxalb * sizeof(struct alb));
 #if OLD_API
     q_orig = qbuf;                         /* qbuf is free once the library is sorted */
@@ -4213,7 +4442,7 @@ enum plugin_status plugin_start(const void *parameter)
 #endif
     str_max = pool_left > 16 ? pool_left - 16 : 0;
     str = take(str_max);
-    if (!trk || !by_path || !tid_of || !qbuf || !str) { rb->splash(HZ * 2, "ORBIT: not enough memory"); return PLUGIN_ERROR; }
+    if (!trk || !by_path || !tid_of || !it_idx || !it_pr || !qbuf || !str) { rb->splash(HZ * 2, "ORBIT: not enough memory"); return PLUGIN_ERROR; }
     show_splash("");                            /* as ORBIT's Rockbox shows from power-on */
     trace_open();
     TRACE("start api=%d maxtrk=%d", PLUGIN_API_VERSION, maxtrk);
@@ -4266,6 +4495,7 @@ enum plugin_status plugin_start(const void *parameter)
         build_library();
         paths_index();
         ipod_scan();
+        stats_scan();
         playlists_scan(NULL, 0);
     }
     /* what's left of the string space holds a playlist's songs */
@@ -4300,7 +4530,7 @@ enum plugin_status plugin_start(const void *parameter)
     orbit_hint(lib_truncated ? "Library too big: showing the first part" : "Hold MENU to leave Orbit");
 
     int prev_keys = 0, prev_hold = -1, last_wheel = -1;
-    long menu_at = -1, active_at = *rb->current_tick, next = *rb->current_tick;
+    long menu_at = -1, active_at = *rb->current_tick, next = *rb->current_tick, stats_at = 0;
     for (;;) {
         long now = *rb->current_tick;
 
@@ -4356,6 +4586,7 @@ enum plugin_status plugin_start(const void *parameter)
 
         orbit_frame(MS(now));
         spk_update();
+        if (now - stats_at >= HZ / 10) { stats_at = now; stats_tick(); }
 #ifdef SIMULATOR
         {   /* where the UI is, for the automated tests */
             static char last_where[96];

@@ -19,7 +19,7 @@ then checks two things:
 | `installer-test.sh` | the installers (`dist/orbit-installer`), on made-up iPods in a temporary folder: which build each Rockbox gets, the shortcut, and the start-up screen swap, its backup and undo, and when it isn't offered. `sh installer-test.sh` for `install-orbit.sh`, `sh installer-test.sh ps` for the PowerShell one (25 checks each) |
 | `eqcheck/` | builds Rockbox's own fixed-point EQ filter code (`lib/rbcodec/dsp/dsp_filter.c`) for this computer, works out what each preset really does from 20 Hz to 20 kHz, and compares it with the curve `tools/eqfit.py` designed: `sh eqcheck/run.sh ROCKBOX_SOURCE` |
 
-## What it checks (118 checks per version, 114 on 3.15)
+## What it checks (125 checks per version, 121 on 3.15)
 
 - the library: song, album and artist counts from the database;
 - iTunes' artwork database: every synced album with artwork is found and
@@ -84,6 +84,12 @@ then checks two things:
   now names the one kept; then it finds none;
 - after leaving and coming back, the deleted songs stay out though Rockbox's
   database still lists them, and the playlists show what's left;
+- plays and stars: iTunes' counts read along with the iPod's Play Counts; a
+  song heard counts a play that libgpod then reads as one more, and Rate
+  Song… keeps 4 stars that libgpod reads as 80, as iTunes does; Playlists
+  starts with the four smart playlists, Recently Played leads with the song
+  heard last, Most Played with the most played, and Top Rated lists the
+  song just rated;
 - EQ: Off and the 19 presets; picking Like Beats sets Rockbox's own
   equaliser's ten bands and precut exactly as `src/eqpresets.h` says, and
   turns it on (heard at once on 4.0 and later; 3.15 says "Heard from the next

@@ -54,4 +54,12 @@ int         lib_playlist_add(int p, const int *ids, int n);
 int         lib_playlist_remove(int p, int i);       /* its i-th song, as lib_playlist_songs() lists them */
 int         lib_playlist_rename(int p, const char *name);
 int         lib_playlist_delete(int p);
+/* A song's rating, 0..5 stars, or -1 where it can't be kept (iTunes
+ * doesn't know the song). lib_rate() sets it, and returns the stars, or -1
+ * when it couldn't (the platform has said why). Both keep the smart
+ * playlists (smart.h) up to date, as does lib_played(), for a song heard
+ * to the end (the platform may count plays itself instead). */
+int         lib_track_stars(int t);
+int         lib_rate(int t, int stars);
+void        lib_played(int t);
 #endif

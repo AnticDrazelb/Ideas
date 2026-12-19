@@ -292,7 +292,7 @@ const BTN = { MENU: 1, PLAY: 2, PREV: 4, NEXT: 8, SELECT: 16, HOLD: 32 };
     const w3 = () => { const [view, row, label, np] = s3(Z.sim_where()).split('|'); return { view, row: +row, label, np: +np }; };
     const p3 = (b, ms = 100) => { Z.sim_button(b, 1); r3(ms); Z.sim_button(b, 0); r3(300); };
     const home = () => { if (w3().np) { p3(BTN.MENU); r3(400); } for (let i = 0; i < 9 && w3().view !== 'Orbit'; i++) { p3(BTN.MENU); r3(300); } Z.sim_wheel_step(-60); r3(300); };
-    const go = (label, dir = 4) => { for (let i = 0; i < 40 && w3().label !== label; i++) { Z.sim_wheel_step(dir); r3(200); } return w3().label === label; };
+    const go = (label, dir = 4) => { for (let i = 0; i < 100 && w3().label !== label; i++) { Z.sim_wheel_step(dir); t += 40; Z.sim_frame(t); r3(160); } return w3().label === label; };
     const hold = () => p3(BTN.PLAY, 700);
     const json = () => JSON.stringify(w3());
     Z.sim_init(); r3(500);
@@ -300,8 +300,9 @@ const BTN = { MENU: 1, PLAY: 2, PREV: 4, NEXT: 8, SELECT: 16, HOLD: 32 };
     // the list
     p3(BTN.NEXT); r3(600);
     check('Playlists starts with New Playlist…', w3().view === 'Playlists' && w3().label === 'New Playlist…', json());
-    const names = []; for (let i = 0; i < Z.sim_playlists(); i++) { Z.sim_wheel_step(4); r3(200); names.push(w3().label); }
-    check('then every playlist, by name', names.join(',') === 'Favourites,Late Night,Road Trip,Sunday Morning', names.join(','));
+    const names = []; for (let i = 0; i < 4 + Z.sim_playlists(); i++) { Z.sim_wheel_step(4); r3(200); names.push(w3().label); }
+    check('then the smart playlists, then every playlist, by name',
+          names.join(',') === 'Recently Added,Most Played,Recently Played,Top Rated,Favourites,Late Night,Road Trip,Sunday Morning', names.join(','));
     go('Road Trip', -4);
     hold();
     let opts = []; for (let i = 0; i < 10; i++) { opts.push(w3().label); Z.sim_wheel_step(4); r3(200); }
@@ -426,6 +427,59 @@ const BTN = { MENU: 1, PLAY: 2, PREV: 4, NEXT: 8, SELECT: 16, HOLD: 32 };
     check('always', Z.sim_speaker() === 2, `${Z.sim_speaker()}`);
     p3(BTN.NEXT); r3(300);
     check('off', Z.sim_speaker() === 0, `${Z.sim_speaker()}`);
+
+    // smart playlists and ratings
+    // one row: a single detent, slow enough not to speed the list up
+    const step1 = () => { Z.sim_wheel_step(4); t += 40; Z.sim_frame(t); r3(120); };
+    const smart = name => { home(); go('Playlists'); p3(BTN.NEXT); r3(600); go(name); p3(BTN.NEXT); r3(600);
+                            const out = []; for (let i = 0; i < 120; i++) { const l = w3().label; if (out.length && l === out[out.length - 1]) break; out.push(l); step1(); } return out; };
+    const added = smart('Recently Added');
+    check('Recently Added: the newest first', w3().view === 'Recently Added' && added.length > 20 && added[0] === 'Lunar Laundry', `${added.length}: ${added.slice(0, 3)}`);
+    const most = smart('Most Played');
+    check('Most Played: at most 25 songs', most.length > 5 && most.length <= 25, `${most.length}`);
+    home(); go('Songs'); p3(BTN.NEXT); r3(600);
+    go('Crosswind'); hold(); go('Rate Song…');
+    check('a song\'s options can rate it', w3().label === 'Rate Song…', json());
+    p3(BTN.NEXT); r3(500);
+    check('the rating sheet opens on its rating', w3().view === 'Rate Song', json());
+    go('4', -4); p3(BTN.NEXT); r3(500);
+    hold(); go('Rate Song…'); p3(BTN.NEXT); r3(500);
+    check('and keeps it', w3().label === '4', json());
+    go('0', 4); p3(BTN.NEXT); r3(400); hold(); go('Rate Song…'); p3(BTN.NEXT); r3(500);
+    check('No Rating takes it off', w3().label === '0', json());
+    go('5', -4); p3(BTN.NEXT); r3(400);
+    const top = smart('Top Rated');
+    check('Top Rated lists a song rated 5', top.includes('Crosswind'), `${json()} ${top.length}: ${top.slice(0, 4)}`);
+    // heard to the end: Recently Played, first
+    home(); go('Songs'); p3(BTN.NEXT); r3(600); for (let i = 0; i < 100 && w3().label !== 'Updraft'; i++) { Z.sim_wheel_step(4); r3(100); } p3(BTN.NEXT); r3(600);
+    Z.sim_seek(3600000); r3(800);
+    const recent = smart('Recently Played');
+    check('a song heard to the end leads Recently Played', recent[0] === 'Updraft', recent.slice(0, 3).join(','));
+
+    // the lock screen
+    const fbAt = (x, y) => new Uint16Array(Z.memory.buffer, Z.sim_fb(), 176 * 132)[y * 176 + x];
+    const bright = (x0, y0, x1, y1) => { let n = 0; for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const p = fbAt(x, y); if ((p >> 11) > 26 && (p & 31) > 26) n++; } return n; };
+    home(); r3(300);
+    Z.sim_clock(10, 7); Z.sim_battery(64, 0);
+    Z.sim_button(BTN.HOLD, 1); r3(500);
+    const clockPx = bright(30, 26, 146, 62), restPx = bright(0, 0, 176, 20);
+    check('hold on: the lock screen, its clock big', clockPx > 150 && restPx < 20, `${clockPx} clock, ${restPx} top`);
+    const before = json(); p3(BTN.NEXT); r3(300);
+    check('and buttons do nothing', json() === before, json());
+    Z.sim_button(BTN.HOLD, 0); r3(500);
+    check('hold off: back where it was', bright(30, 26, 146, 62) < clockPx / 2 && json() === before, json());
+
+    // letter jump: a fast spin in Songs goes a letter a detent
+    home(); go('Songs'); p3(BTN.NEXT); r3(600);
+    const all = []; for (let i = 0; i < Z.sim_tracks() + 2; i++) { const l = w3().label; if (all.length && l === all[all.length - 1]) break; all.push(l); step1(); }
+    Z.sim_wheel_step(-4000); r3(600);
+    const ini = l => (/^[a-z]/i.test(l) ? l[0].toUpperCase() : '#');
+    const rows = []; let pos = 0;
+    for (let i = 0; i < 40; i++) { pos += 8; Z.sim_wheel_touch(pos % 96); r3(16); rows.push(w3().row); }
+    Z.sim_wheel_touch(-1); r3(300);
+    const starts = rows.filter((r, i) => i && r !== rows[i - 1]).every(r => r === 0 || ini(all[r]) !== ini(all[r - 1]));
+    const letters = [...new Set(rows.map(r => ini(all[r])))];
+    check('a fast spin through Songs: a letter a detent', starts && letters.length >= 4 && rows[rows.length - 1] > 20, `${letters.join('')}, rows ${rows.filter((r, i) => !i || r !== rows[i - 1]).join(',')}`);
   }
 
   console.log(failed ? `${failed} failed` : 'all passed');

@@ -68,6 +68,7 @@ fs.mkdirSync(out, { recursive: true });
   await key('Enter'); await wait(600); await key('Escape'); await wait(700);
   await go('Gramophone mode'); await shot('18-settings-eq-speaker');
   await home(); await open('Playlists'); await shot('19-playlists');
+  await go('Top Rated'); await shot('19b-smart-playlists');
   await open('New Playlist…'); await shot('20-new-playlist');
   // typing a name: the ring is Done, then these, and says where it is by number
   const RING = '\u0001ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789&-\'';
@@ -99,6 +100,9 @@ fs.mkdirSync(out, { recursive: true });
   await home(); await go('Now Playing');
   await holdPlay(); await open('Up Next'); await shot('30-up-next');
   await p.keyboard.press('h'); await wait(450); await shot('31-hold');
+  await p.keyboard.press('h'); await wait(600);
+  await home(); await open('Songs'); await holdPlay(); await open('Rate Song…'); await shot('32-rate');
+  await go('4'); await key('Enter'); await wait(300); await shot('33-rated');
   await p.screenshot({ path: path.join(out, '00-page.png') });
   console.log(errs.length ? 'ERRORS:\n' + errs.join('\n') : 'no console errors');
   await b.close();

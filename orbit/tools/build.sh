@@ -3,7 +3,7 @@
 # core for the iPod's actual CPU.
 set -e
 cd "$(dirname "$0")/.."
-CORE="src/gfx.c src/fx.c src/art.c src/player.c src/ui.c src/assets.c src/rt.c"
+CORE="src/gfx.c src/fx.c src/art.c src/player.c src/ui.c src/smart.c src/assets.c src/rt.c"
 WARN="-Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers"
 
 python3 tools/mkassets.py

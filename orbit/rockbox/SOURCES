@@ -4,3 +4,4 @@ fx.c
 gfx.c
 art.c
 assets.c
+smart.c

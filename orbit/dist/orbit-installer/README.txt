@@ -12,8 +12,9 @@ your iPod and copies the matching one.
 2. Run the installer:
 
    Mac       double-click install-orbit-mac.command
-             (if macOS says it's from an unidentified developer: right-click
-             it, choose Open, then Open again)
+             (if macOS won't open it: on macOS 15 and later, System
+             Settings > Privacy & Security, then Open Anyway; on older
+             macOS, right-click it, choose Open, then Open again)
              or in Terminal:  sh install-orbit.sh
    Windows   double-click install-orbit-windows.bat
    Linux     sh install-orbit.sh
