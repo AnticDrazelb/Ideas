@@ -25,4 +25,14 @@ const char *lib_track(int t);
 int         lib_track_album(int t);
 int         lib_track_no(int t);
 uint32_t    lib_track_ms(int t);
+
+/* Delete songs for good: their files, and their places in the iTunes
+ * database on the iPod (its list of songs and playlists). Returns how many
+ * went; every id is renumbered then, so the UI finds what it shows again by
+ * name. -1: nothing could be deleted (the platform has said why), and the
+ * ids still stand. */
+int         lib_delete(const int *ids, int n);
+/* Of two copies of a song, the one to keep ranks higher: the one iTunes
+ * knows about, then the better-quality file. */
+int         lib_track_rank(int t);
 #endif

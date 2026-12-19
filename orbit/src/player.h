@@ -11,6 +11,11 @@ enum { PS_NONE, PS_PLAYING, PS_PAUSED, PS_RESUME };
 
 void     player_play(const int *ids, int n, int start);    /* start < 0: shuffle picks */
 void     player_play_shuffled(const int *ids, int n);      /* turn shuffle on and play */
+/* Add songs to the queue without interrupting it: next = 1 puts them right
+ * after the song that's playing ("Play Next"), 0 after the songs added
+ * before them, or after the playing one ("Add to Up Next"). With nothing
+ * playing they simply play. Returns how many went in. */
+int      player_insert(const int *ids, int n, int next);
 int      player_resume(void);          /* carry on from PS_RESUME; 0 if there's nothing to */
 void     player_toggle(void);
 void     player_next(void);

@@ -28,6 +28,7 @@ scroll events into wheel positions and button presses.
 | <kbd>↑</kbd> <kbd>↓</kbd>, scroll wheel, trackpad | turn the wheel |
 | <kbd>Esc</kbd> | menu / back |
 | <kbd>Space</kbd> | play / pause, or carry on where the music stopped |
+| hold <kbd>Space</kbd> (hold ⏯) | the options: Play Next, Add to Up Next, Go to Album or Artist, Delete, Sleep Timer, Switch Off |
 | <kbd>→</kbd> (⏭) | open, like the centre button; in Now Playing, the next song, and held, fast-forward |
 | <kbd>←</kbd> (⏮) | back, like MENU; in Now Playing, the previous song, and held, rewind |
 | <kbd>H</kbd> | hold switch |
@@ -35,6 +36,13 @@ scroll events into wheel positions and button presses.
 In Now Playing, the wheel sets the volume a notch (a sixteenth of a turn) at a time,
 so a brush, a resting thumb or the wobble of a button press changes nothing. Press
 select and it scrubs instead; the song only jumps if you turned.
+
+Everything works without the centre button, which wears out on old iPods: ⏭ opens
+what's selected, ⏮ goes back, and holding ⏯ brings up the options for the song,
+album or artist selected (or the song playing).
+
+Open `index.html?dupes` for a library with duplicate songs in it, to try
+Settings > Remove duplicates.
 
 The library (10 artists, 13 albums, 96 songs) is fictional, and its covers are painted
 procedurally by `src/sim.c`. Playback is a clock: no audio is decoded.
@@ -111,13 +119,15 @@ node tools/coretest.js           # after build.sh
 
 ## Numbers
 
-**On the iPod** (the real plugin, built with Rockbox's toolchain at `-O2`): `orbit.rock` takes
-80 KB of code and 156 KB of static RAM, 236 KB of the 512 KB plugin buffer in all
-(237 KB for Rockbox 3.15). The device build uses 64 px covers, no second backdrop
-(Now Playing fades in from black instead of crossfading), and 8 half-size covers in
-RAM. The rest of the buffer holds the library (about 1,950 songs; 1,800 on 3.15,
-which also keeps ORBIT's own copy of the queue), ten 64 px covers and the JPEG
-decoder's workspace.
+**On the iPod** (the real plugin, built with Rockbox's toolchain; the drawing code
+at `-O2`, the Rockbox side at `-Os`): `orbit.rock` takes 112 KB of code and fonts and
+122 KB of static RAM, 234 KB of the 512 KB plugin buffer in all (231 KB for Rockbox
+3.15). The device build uses 64 px covers, no second backdrop (Now Playing fades in
+from black instead of crossfading), 8 half-size covers in RAM, and draws each frame
+straight into Rockbox's own frame buffer rather than keeping a copy of the screen.
+The rest of the buffer holds the library (about 2,000 songs; 1,900 on 3.15, which
+also keeps ORBIT's own copy of the queue), ten 64 px covers and the JPEG decoder's
+workspace, which deleting songs borrows while it works.
 
 The core on its own, measured from the ARM940T compile check (`armv4t`, `-Os`; KB = 1024
 bytes) with the simulator's settings:
@@ -171,33 +181,52 @@ measured on hardware.
     lists, and all songs with accelerated scrolling and a fast-scroll letter
   - Now Playing (blurred backdrop, volume in notches, scrubbing, hold ⏮ ⏭ to
     rewind and fast-forward), always one press from home
-  - settings (shuffle, repeat, accent colour, wheel clicks, reduce motion), hold,
-    and toasts
+  - settings (shuffle, repeat, accent colour, wheel clicks, reduce motion, open at
+    power-on, remove duplicates), hold, and toasts
+  - options on hold ⏯: Play Next and Add to Up Next (in iPhone order: Play Next
+    goes first, Up Next after everything queued), Go to Album or Artist, Delete
+    a song or an album, a sleep timer, and Switch Off
 - The Rockbox plugin (`rockbox/`), which runs it on the iPod with:
   - the real library from Rockbox's database
   - real playback through Rockbox: queue, shuffle, repeat, volume, seek, auto-advance
   - cover art from iTunes' own artwork database, folder images, or embedded in
     the files, cached on disk
   - carrying on after a stop or power-off from the same song and place
+  - opening at power-on instead of Rockbox's menu (Rockbox 4.0 and later), and
+    coming back by itself after USB
+  - deleting songs everywhere: the file, and the song in iTunes' list on the
+    iPod (`iTunesDB`, its sorted indexes, its playlists, the Play Counts and
+    On-The-Go playlists), with the old files kept as `*.orbit-backup`, so the
+    next sync with iTunes or Finder finds the iPod consistent
+  - Remove duplicates: of each set of copies (same album, number, title and
+    length) it keeps the one iTunes knows, else the best bitrate
   - the iPod's absolute wheel position
   - USB, backlight and power handling
   - builds for Rockbox 3.15, 4.0 and the development build, with the same
     behaviour on each, and an installer that reads which one the iPod runs
 - Automated tests in Rockbox's own nano 2G simulator, which is real Rockbox
   firmware compiled for a PC (`rockbox/test/`), on 3.15, 4.0, the development
-  build and the 17 December 2026 daily build, 62 checks each (60 on 3.15):
+  build and the 17 December 2026 daily build, 93 checks each (89 on 3.15):
   - the library, every way a cover can be stored (checked pixel by pixel),
     iTunes artwork, playback, seeking, shuffle, repeat, volume, the end of an
     album, leaving and re-entering, resuming after power-off, booting straight
     into ORBIT, and opening with no database or one that isn't ready
+  - the options, Play Next and Up Next (played through, plain and shuffled),
+    the sleep timer, deleting songs and albums with the iPod's iTunes files
+    read back by libgpod, Remove duplicates, Switch Off, opening at power-on,
+    and coming back after USB
   - a 2,400-song library under the iPod's real memory budget
 - Tests of the core itself (`tools/coretest.js`, on the WebAssembly build) for
   what the simulator can't do: finger positions on the wheel, so jitter and
   brushes are shown not to touch the volume
 
-**On a real iPod:** ORBIT has started on a nano 2G (December 2026) and draws as it
-does in the simulator. Still to confirm there: how the wheel feels at its sampling
-rate, the real frame times (the numbers above are instruction counts), and how long
-the library takes to load from its flash.
+**On a real iPod:** ORBIT runs on a nano 2G (December 2026) with its owner's
+library, art and playback. Still to measure there: the real frame times (the
+numbers above are instruction counts) and how long the library takes to load from
+its flash.
+
+**Coming next:** playlists and the Up Next list itself; opening instantly; Recently
+Added and Most Played; sound settings; a library refresh after a sync; then lyrics,
+photos and audiobooks.
 
 Inter is © The Inter Project Authors, SIL Open Font License 1.1.

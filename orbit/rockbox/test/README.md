@@ -12,12 +12,12 @@ then checks two things:
 
 | file | |
 |---|---|
-| `make_testlib.py` | 23 fictional albums, 69 songs: one album per way a cover can be stored (folder JPEG/BMP, progressive JPEG, ID3v2.2/2.3/2.4 incl. unsynchronised and UTF-16, PNG before JPEG, FLAC, MP4 incl. Exif JPEG and PNG before JPEG, Ogg Vorbis/Opus, legacy COVERART), plus albums synced "by iTunes": songs in `iPod_Control/Music` with an iTunesDB and the artwork in iTunes' ArtworkDB and `.ithmb` files only (square, PNG-sourced, wide, none, and an album iTunes knows by another name than its tags). ID3 tags are written byte by byte. |
-| `mkitdb.c` | writes that iTunesDB and ArtworkDB with libgpod, as iTunes would for a nano 2G (built and run by `make_testlib.py`) |
+| `make_testlib.py` | 23 fictional albums, 71 songs: one album per way a cover can be stored (folder JPEG/BMP, progressive JPEG, ID3v2.2/2.3/2.4 incl. unsynchronised and UTF-16, PNG before JPEG, FLAC, MP4 incl. Exif JPEG and PNG before JPEG, Ogg Vorbis/Opus, legacy COVERART), plus albums synced "by iTunes": songs in `iPod_Control/Music` with an iTunesDB and the artwork in iTunes' ArtworkDB and `.ithmb` files only (square, PNG-sourced, wide, none, and an album iTunes knows by another name than its tags), with an iTunes playlist, the Play Counts and two On-The-Go playlists the iPod keeps between syncs, and two songs there twice (a loose copy of an iTunes song, and a lower-bitrate copy). ID3 tags are written byte by byte. |
+| `mkitdb.c` | writes that iTunesDB and ArtworkDB with libgpod, as iTunes would for a nano 2G (built and run by `make_testlib.py`); `mkitdb dump` prints what libgpod reads on an iPod, and `mkitdb rewrite` has libgpod write an iTunesDB afresh, to check ORBIT's edits against |
 | `make_biglib.py` | 2,400 one-second songs, for the memory limit |
 | `rbtest.py` | the test: one simulator, one database tool, one library |
 
-## What it checks (62 per version; 60 on 3.15)
+## What it checks (93 per version; 89 on 3.15)
 
 - the library: song, album and artist counts from the database;
 - iTunes' artwork database: every synced album with artwork is found and
@@ -49,6 +49,30 @@ then checks two things:
 - ORBIT as the start screen (4.0 and later): Rockbox opens it at power-on,
   it waits for the database to load and shows the whole library, and hold
   MENU still leaves it;
+- holding ⏯ brings up the options for the selected song, and leaves the music
+  alone; holding it 4.5 s doesn't switch the simulator off (4.0 and later),
+  while, as a control at the end, holding it as long outside ORBIT does;
+- Up Next, Up Next, Play Next, Up Next into a playing album: the counts, then
+  ⏭ through the queue plays Play Next first, the Up Next songs in the order
+  added, then the album; and the same into a shuffled album (whose queue
+  Rockbox keeps wrapped round the end of its list);
+- the sleep timer: 15 minutes (Rockbox's own timer reads 900 s), then off;
+- deleting a song iTunes synced: the confirmation starts on Cancel; the file
+  goes; libgpod then reads every other song with its play count, the iTunes
+  playlist and both On-The-Go playlists without it; the master playlist's 20
+  sorted-index records are byte for byte what libgpod writes when it rewrites
+  the file afresh (and the original's matched libgpod's too); the old files are
+  kept as `.orbit-backup` and no `.orbit-new` file is left;
+- deleting the song that's playing: the next one plays, "1 of 2"; deleting the
+  album that's playing: the music stops and the album goes from the list;
+- Remove duplicates lists the extra copies, keeps the iTunes copy and the
+  better bitrate, deletes the rest, then finds none;
+- after leaving and coming back, the deleted songs stay out though Rockbox's
+  database still lists them;
+- 4.0 and later: Open at power-on, Switch Off (the simulator shuts down),
+  ORBIT opening by itself at power-on with the song to carry on, coming back by
+  itself after USB, and Rockbox's menu again once it's off; 3.15: no such
+  setting, Switch Off, and ORBIT giving way to USB;
 - a database Rockbox never gets ready (its header spoiled, which Rockbox
   treats like one it's still writing): MENU leaves while ORBIT waits; left
   alone, ORBIT opens after 20 s, empty, and says why;

@@ -39,6 +39,11 @@ static const uint16_t *art_half(int al, const uint16_t *src)
     return d;
 }
 
+void art_forget(void)
+{
+    for (int i = 0; i < CACHE; i++) { half_id[i] = -1; half_use[i] = 0; }
+}
+
 void art_draw(int al, int x, int y, int size, int r, int a)
 {
     const uint16_t *src = al >= 0 ? lib_album_art(al) : 0;

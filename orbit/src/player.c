@@ -7,6 +7,7 @@
 #define MAXQ 512
 
 static int queue[MAXQ], order[MAXQ], qn, qpos = -1, playing, shuffle, repeat, volume = 60;
+static int ins_end = -1;      /* just after the songs added last, while they're still to come */
 static uint32_t rng = 0x9E3779B9u;
 
 static uint32_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return rng; }
@@ -36,11 +37,50 @@ static void start(int pos)
 
 void player_play(const int *ids, int n, int first)
 {
+    ins_end = -1;
     qn = n > MAXQ ? MAXQ : n;
     for (int i = 0; i < qn; i++) queue[i] = ids[i];
     if (first < 0) { first = shuffle ? (int)(rnd() % (uint32_t)qn) : 0; }
     reorder(shuffle ? first : -1);
     start(shuffle ? 0 : first);
+}
+
+/* As Rockbox inserts: Play Next right after the song that's playing; Up
+ * Next after the songs added last, as long as they're still to come */
+int player_insert(const int *ids, int n, int next)
+{
+    if (n <= 0) return 0;
+    if (qpos < 0) { player_play(ids, n, 0); return qn; }
+    if (n > MAXQ - qn) n = MAXQ - qn;
+    int p = next || ins_end <= qpos || ins_end > qn ? qpos + 1 : ins_end;
+    for (int i = qn - 1; i >= p; i--) order[i + n] = order[i];
+    for (int i = 0; i < n; i++) { queue[qn + i] = ids[i]; order[p + i] = qn + i; }
+    qn += n;
+    ins_end = p + n;
+    return n;
+}
+
+/* The library renumbered its songs (map: old id to new, -1 deleted): the
+ * queue follows. A deleted song that's playing gives way to the next. */
+void player_renumber(const int *map)
+{
+    static int qmap[MAXQ];
+    int k = 0, m = 0, at = -1;
+    for (int i = 0; i < qn; i++) {
+        int t = map[queue[i]];
+        qmap[i] = t >= 0 ? k : -1;
+        if (t >= 0) queue[k++] = t;
+    }
+    int cur_gone = qpos >= 0 && qmap[order[qpos]] < 0;
+    for (int p = 0; p < qn; p++) {
+        if (p == qpos) at = m;
+        if (qmap[order[p]] >= 0) order[m++] = qmap[order[p]];
+    }
+    qn = k; ins_end = -1;
+    if (qpos < 0) return;
+    if (!cur_gone) { qpos = at; return; }
+    if (at < qn) { int was = playing; start(at); if (!was) { playing = 0; plat_audio_pause(1); } }
+    else { playing = 0; qpos = -1; plat_audio_pause(1); }
 }
 
 /* Shuffle on for a fresh queue: no point reshuffling the old one first */
@@ -97,7 +137,7 @@ void player_set_shuffle(int on)
 {
     if (on == shuffle) return;
     int cur = qpos >= 0 ? order[qpos] : -1;
-    shuffle = on;
+    shuffle = on; ins_end = -1;
     reorder(on ? cur : -1);
     if (cur >= 0) qpos = on ? 0 : cur;
 }

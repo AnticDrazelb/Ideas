@@ -74,29 +74,48 @@ static const album_t albums[] = {
 };
 #define NALB ((int)(sizeof albums / sizeof *albums))
 
-static int ntracks, track_album[256], track_no[256];
-static uint32_t track_ms[256];
+/* The songs: each is a track of one of the albums above (track_cat, by its
+ * index there), and some may be extra copies of one (to try Remove
+ * Duplicates on). Songs can be deleted, so the albums and artists the UI
+ * sees are those with songs left, numbered in the catalogue's order. */
+#define MAXT 256
+static int ntracks, track_cat[MAXT], track_no[MAXT], track_copy[MAXT];
+static uint32_t track_ms[MAXT];
+static int nalb, alb_cat[NALB], alb_live[NALB];        /* live album -> catalogue, and back (-1: gone) */
+static int nart, art_cat[NART], art_live[NART];
 static uint16_t art[NALB][ART * ART];
 
-int lib_artists(void)           { return NART; }
-const char *lib_artist(int a)   { return a >= 0 && a < NART ? artists[a] : "Unknown Artist"; }
-int lib_albums(void)            { return NALB; }
-const char *lib_album(int al)   { return al >= 0 && al < NALB ? albums[al].title : "Unknown Album"; }
-int lib_album_artist(int al)    { return al >= 0 && al < NALB ? albums[al].artist : -1; }
-int lib_album_year(int al)      { return al >= 0 && al < NALB ? albums[al].year : 0; }
-const uint16_t *lib_album_art(int al) { return al >= 0 && al < NALB ? art[al] : 0; }
+static void relive(void)
+{
+    nalb = nart = 0;
+    for (int c = 0; c < NALB; c++) alb_live[c] = -1;
+    for (int c = 0; c < NART; c++) art_live[c] = -1;
+    for (int t = 0; t < ntracks; t++) alb_live[track_cat[t]] = 0;
+    for (int c = 0; c < NALB; c++) if (!alb_live[c]) art_live[albums[c].artist] = 0;
+    for (int c = 0; c < NALB; c++) if (!alb_live[c]) { alb_cat[nalb] = c; alb_live[c] = nalb++; }
+    for (int c = 0; c < NART; c++) if (!art_live[c]) { art_cat[nart] = c; art_live[c] = nart++; }
+}
+
+int lib_artists(void)           { return nart; }
+const char *lib_artist(int a)   { return a >= 0 && a < nart ? artists[art_cat[a]] : "Unknown Artist"; }
+int lib_albums(void)            { return nalb; }
+const char *lib_album(int al)   { return al >= 0 && al < nalb ? albums[alb_cat[al]].title : "Unknown Album"; }
+int lib_album_artist(int al)    { return al >= 0 && al < nalb ? art_live[albums[alb_cat[al]].artist] : -1; }
+int lib_album_year(int al)      { return al >= 0 && al < nalb ? albums[alb_cat[al]].year : 0; }
+const uint16_t *lib_album_art(int al) { return al >= 0 && al < nalb ? art[alb_cat[al]] : 0; }
 int lib_tracks(void)            { return ntracks; }
-const char *lib_track(int t)    { return t >= 0 && t < ntracks ? albums[track_album[t]].tracks[track_no[t] - 1] : ""; }
-int lib_track_album(int t)      { return t >= 0 && t < ntracks ? track_album[t] : -1; }
+const char *lib_track(int t)    { return t >= 0 && t < ntracks ? albums[track_cat[t]].tracks[track_no[t] - 1] : ""; }
+int lib_track_album(int t)      { return t >= 0 && t < ntracks ? alb_live[track_cat[t]] : -1; }
 int lib_track_no(int t)         { return t >= 0 && t < ntracks ? track_no[t] : 0; }
 uint32_t lib_track_ms(int t)    { return t >= 0 && t < ntracks ? track_ms[t] : 0; }
+int lib_track_rank(int t)       { return t >= 0 && t < ntracks && !track_copy[t]; }   /* the original beats a copy */
 
 int lib_artist_albums(int a, int *out, int max)
 {
     int n = 0;
-    for (int al = 0; al < NALB && n < max; al++) if (albums[al].artist == a) out[n++] = al;
+    for (int al = 0; al < nalb && n < max; al++) if (lib_album_artist(al) == a) out[n++] = al;
     for (int i = 1; i < n; i++)                       /* by year */
-        for (int j = i; j > 0 && albums[out[j - 1]].year > albums[out[j]].year; j--) {
+        for (int j = i; j > 0 && lib_album_year(out[j - 1]) > lib_album_year(out[j]); j--) {
             int t = out[j]; out[j] = out[j - 1]; out[j - 1] = t;
         }
     return n;
@@ -105,8 +124,35 @@ int lib_artist_albums(int a, int *out, int max)
 int lib_album_tracks(int al, int *out, int max)
 {
     int n = 0;
-    for (int t = 0; t < ntracks && n < max; t++) if (track_album[t] == al) out[n++] = t;
+    for (int t = 0; t < ntracks && n < max; t++) if (lib_track_album(t) == al) out[n++] = t;
+    for (int i = 1; i < n; i++)                       /* by number */
+        for (int j = i; j > 0 && track_no[out[j - 1]] > track_no[out[j]]; j--) {
+            int t = out[j]; out[j] = out[j - 1]; out[j - 1] = t;
+        }
     return n;
+}
+
+void player_renumber(const int *map);                /* player.c, for the simulator */
+
+/* Deleting songs here only forgets them (there are no files to delete) */
+int lib_delete(const int *ids, int n)
+{
+    static int map[MAXT];
+    for (int t = 0; t < ntracks; t++) map[t] = 0;
+    for (int i = 0; i < n; i++) if (ids[i] >= 0 && ids[i] < ntracks) map[ids[i]] = -1;
+    int k = 0;
+    for (int t = 0; t < ntracks; t++) {
+        if (map[t] < 0) continue;
+        map[t] = k;
+        track_cat[k] = track_cat[t]; track_no[k] = track_no[t];
+        track_copy[k] = track_copy[t]; track_ms[k] = track_ms[t];
+        k++;
+    }
+    int gone = ntracks - k;
+    ntracks = k;
+    relive();
+    player_renumber(map);
+    return gone;
 }
 
 /* ---------------------------------------------------------------- cover art */
@@ -229,23 +275,69 @@ void plat_click(void)               { js_click(); }
 
 /* ---------------------------------------------------------------- exports */
 
-EXPORT(sim_init) void sim_init(void)
+/* ---------------------------------------------------------------- the rest of the iPod */
+
+static uint32_t sleep_at;                /* the sleep timer: when it switches off (0: off) */
+static int powered_off, autostart;
+static uint32_t prefs;
+
+int plat_sleep(int minutes)
+{
+    if (minutes >= 0) sleep_at = minutes ? orbit_now() + (uint32_t)minutes * 60000u : 0;
+    return sleep_at > orbit_now() ? (int)((sleep_at - orbit_now() + 999) / 1000) : 0;
+}
+
+/* the screen goes dark and the music stops; any button wakes it */
+void plat_power_off(void)
+{
+    powered_off = 1;
+    sleep_at = 0;
+    if (player_playing()) player_toggle();
+}
+
+int plat_autostart(int on) { if (on >= 0) autostart = on; return autostart; }
+void plat_save_prefs(uint32_t p) { prefs = p; }
+
+/* ---------------------------------------------------------------- exports */
+
+/* flags: 1 = with a few extra copies of songs, for Remove Duplicates */
+EXPORT(sim_init_with) void sim_init_with(int flags)
 {
     for (int al = 0; al < NALB; al++)
         for (int k = 0; k < 10 && albums[al].tracks[k]; k++) {
-            track_album[ntracks] = al; track_no[ntracks] = k + 1;
+            track_cat[ntracks] = al; track_no[ntracks] = k + 1;
             track_ms[ntracks] = (140 + hash((uint32_t)ntracks * 31u + 7u) % 190) * 1000;
             ntracks++;
         }
+    /* copies of three songs, one of them twice, listed before the originals
+     * where that's possible (the best copy is kept, not the first) */
+    static const int copies[] = { 2, 2, 17, 40 };
+    for (int i = 0; (flags & 1) && i < 4 && ntracks < MAXT; i++) {
+        int t = copies[i];
+        track_cat[ntracks] = track_cat[t]; track_no[ntracks] = track_no[t];
+        track_ms[ntracks] = track_ms[t] + 700; track_copy[ntracks] = 1;
+        ntracks++;
+    }
+    relive();
     paint_covers();
     orbit_init();
 }
+EXPORT(sim_init) void sim_init(void) { sim_init_with(0); }
 
 EXPORT(sim_fb) uint16_t *sim_fb(void) { return fb; }
-EXPORT(sim_frame) void sim_frame(uint32_t now) { orbit_frame(now); }
-EXPORT(sim_wheel_touch) void sim_wheel_touch(int pos) { orbit_wheel_touch(pos); }
-EXPORT(sim_wheel_step) void sim_wheel_step(int steps) { orbit_wheel_step(steps); }
-EXPORT(sim_button) void sim_button(int b, int down) { orbit_button(b, down); }
+EXPORT(sim_frame) void sim_frame(uint32_t now)
+{
+    if (sleep_at && now >= sleep_at) plat_power_off();          /* the sleep timer ran out */
+    if (powered_off) { for (int i = 0; i < LCD_W * LCD_H; i++) fb[i] = 0; return; }
+    orbit_frame(now);
+}
+EXPORT(sim_wheel_touch) void sim_wheel_touch(int pos) { if (!powered_off) orbit_wheel_touch(pos); }
+EXPORT(sim_wheel_step) void sim_wheel_step(int steps) { if (!powered_off) orbit_wheel_step(steps); }
+EXPORT(sim_button) void sim_button(int b, int down)
+{
+    if (powered_off) { if (down && b != BTN_HOLD) powered_off = 2; else if (!down && powered_off == 2) powered_off = 0; return; }
+    orbit_button(b, down);
+}
 EXPORT(sim_clock) void sim_clock(int h, int m) { orbit_set_clock(h, m); }
 EXPORT(sim_battery) void sim_battery(int pct, int chg) { orbit_set_battery(pct, chg); }
 /* test hook: jump the current song to `ms` (used by the screenshot script) */
@@ -255,3 +347,13 @@ EXPORT(sim_volume) int sim_volume(void) { return a_volume; }
 EXPORT(sim_where) const char *sim_where(void) { return orbit_where(); }
 EXPORT(sim_elapsed) uint32_t sim_elapsed(void) { return player_elapsed(); }
 EXPORT(sim_title) const char *sim_title(void) { return player_title(); }
+EXPORT(sim_off) int sim_off(void) { return powered_off; }
+EXPORT(sim_playing) int sim_playing(void) { return player_playing(); }
+EXPORT(sim_sleep) int sim_sleep(void) { return plat_sleep(-1); }
+EXPORT(sim_copies) int sim_copies(void) { int n = 0; for (int t = 0; t < ntracks; t++) n += track_copy[t]; return n; }
+EXPORT(sim_albums) int sim_albums(void) { return nalb; }
+EXPORT(sim_tracks) int sim_tracks(void) { return ntracks; }
+EXPORT(sim_queue) int sim_queue(void) { return player_count(); }
+EXPORT(sim_pos) int sim_pos(void) { return player_pos(); }
+EXPORT(sim_autostart) int sim_autostart(void) { return autostart; }
+EXPORT(sim_prefs) uint32_t sim_prefs(void) { return prefs; }

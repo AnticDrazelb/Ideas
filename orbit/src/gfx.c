@@ -2,7 +2,11 @@
 #include "fx.h"
 #include "assets.h"
 
+#ifdef ORBIT_FB_POINTER
+uint16_t *fb;
+#else
 uint16_t fb[LCD_W * LCD_H];
+#endif
 
 typedef struct { int ox, oy, x0, y0, x1, y1, fx0, fx1, fw, fmul; } gstate_t;
 static gstate_t G, stack[8];

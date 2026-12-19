@@ -93,6 +93,17 @@ ALBUMS = [
 # covers Rockbox can't draw: ORBIT should show its placeholder
 NO_COVER = {"Copper Sun", "Afterglow", "Unmarked"}
 
+# a playlist made in iTunes, of synced songs
+ROAD_TRIP = ["Mooring", "Tide Table", "Barometer", "Prairie", "Blank Road"]
+
+# second copies of songs, for "Remove duplicates": (album, title, where, bitrate).
+# The copy iTunes knows is kept over a loose one; else the better bitrate.
+DUPES = [("Harbourmaster", "Tide Table", "Music", "64k"),        # loose copy: goes
+         ("Saltwater Radio", "Buoy", "Music", "128k")]           # better copy: stays, the 64k goes
+
+# On-The-Go playlists made on the iPod (iTunes reads them at the next sync)
+OTG = [["Barometer", "Mooring", "Prairie"], ["Front", "Barometer"]]
+
 
 def cover(title, artist, c0, c1, seed, size=300):
     rnd = random.Random(seed)
@@ -236,6 +247,7 @@ def main():
     root = sys.argv[1]
     expected = {"albums": [], "tracks": 0}
     itdb = []                                                  # songs iTunes "synced"
+    made = {}                                                  # (album, title) -> secs, freq, meta
     for ai, (artist, album, year, how, cols, titles) in enumerate(ALBUMS):
         synced = bool(how) and how.startswith("itunes")
         d = os.path.join(root, "Music", artist, album)
@@ -268,6 +280,7 @@ def main():
             secs = 9 + (ti * 3 + ai) % 5                      # short: auto-advance is tested
             freq = 196 * 2 ** (((ai * 5 + ti * 2) % 12) / 12)
             meta = [title, artist, artist, album, "%d/%d" % (ti + 1, len(titles)), str(year)]
+            made[(album, title)] = (secs, freq, meta)
             base = os.path.join(d, "%02d %s" % (ti + 1, title))
             if how == "flac":
                 out = base + ".flac"
@@ -301,7 +314,8 @@ def main():
                 if synced:
                     named = album + " (Remastered)" if how == "itunes-renamed" else album
                     itdb.append("\t".join([rel, title, artist, artist, named, str(ti + 1),
-                                           str(secs * 1000), art_src]))
+                                           str(secs * 1000), art_src,
+                                           "Road Trip" if title in ROAD_TRIP else "-"]))
             elif how in ("ogg", "ogg-coverart", "opus"):
                 opus = how == "opus"
                 out = base + (".opus" if opus else ".ogg")
@@ -332,6 +346,32 @@ def main():
         expected["albums"].append({"artist": artist, "album": album, "how": how or "none",
                                    "tracks": titles, "cover": album not in NO_COVER, "index": ai})
     expected["artists"] = len({a["artist"] for a in expected["albums"]})
+    # the second copies: same tags, same length
+    expected["dupes"] = []
+    for album, title, where, rate in DUPES:
+        secs, freq, meta = made[(album, title)]
+        d = os.path.join(root, where, meta[1], album)
+        os.makedirs(d, exist_ok=True)
+        no = int(meta[4].split("/")[0])
+        if album == "Harbourmaster":                           # loose copy of an iTunes song
+            out = os.path.join(d, "%02d %s.m4a" % (no, title))
+            tone(out, ["-c:a", "aac", "-b:a", rate], secs, freq)
+            f = MP4(out)
+            f.update({"\xa9nam": [title], "\xa9ART": [meta[1]], "aART": [meta[2]], "\xa9alb": [album],
+                      "trkn": [(no, int(meta[4].split("/")[1]))], "\xa9day": [meta[5]]})
+            f.save()
+            goes = "/" + os.path.relpath(out, root)
+        else:
+            out = os.path.join(d, "%02d %s (2).mp3" % (no, title))
+            raw = out + ".raw"
+            tone(raw, ["-f", "mp3", "-c:a", "libmp3lame", "-b:a", rate, "-id3v2_version", "0",
+                       "-write_id3v1", "0", "-write_xing", "0"], secs, freq)
+            audio = open(raw, "rb").read()
+            os.remove(raw)
+            open(out, "wb").write(plain_tag(meta) + audio)
+            goes = "/" + os.path.relpath(os.path.join(d, "%02d %s.mp3" % (no, title)), root)
+        expected["tracks"] += 1
+        expected["dupes"].append({"album": album, "title": title, "goes": goes})
     # the iTunes database and artwork, as iTunes leaves them on a nano 2G
     lst = os.path.join(root, "itunes-covers", "songs.txt")
     open(lst, "w").write("\n".join(itdb) + "\n")
@@ -341,6 +381,22 @@ def main():
                            text=True, check=True).stdout.split()
     subprocess.run(["cc", src, "-o", tool] + flags, check=True)
     subprocess.run([tool, root, lst], check=True)
+    # what the iPod adds to iTunes' folder between syncs: play counts, and
+    # On-The-Go playlists, both by song order in the database
+    songs = [l.split("\t") for l in subprocess.run([tool, "dump", root], capture_output=True, text=True,
+                                                     check=True).stdout.splitlines() if l.startswith("T\t")]
+    itdir = os.path.join(root, "iPod_Control", "iTunes")
+    ent = b"".join(struct.pack("<7I", 10 + i, 0, 0, 0, 0, 0, 0) for i in range(len(songs)))
+    open(os.path.join(itdir, "Play Counts"), "wb").write(
+        b"mhdp" + struct.pack("<3I", 0x60, 0x1c, len(songs)) + b"\0" * (0x60 - 16) + ent)
+    order = [t[2] for t in songs]
+    expected["play_counts"] = {t[1]: 10 + i for i, t in enumerate(songs)}
+    for k, names in enumerate(OTG):
+        idx = [order.index(n) for n in names]
+        open(os.path.join(itdir, "OTGPlaylistInfo" + ("_%d" % k if k else "")), "wb").write(
+            b"mhpo" + struct.pack("<4I", 0x14, 4, len(idx), 0) + struct.pack("<%dI" % len(idx), *idx))
+    expected["otg"] = OTG
+    expected["road_trip"] = ROAD_TRIP
     json.dump(expected, open(os.path.join(root, "expected.json"), "w"), indent=1)
     print("%d albums, %d tracks, %d artists" % (len(ALBUMS), expected["tracks"], expected["artists"]))
 

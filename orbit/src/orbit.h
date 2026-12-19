@@ -20,5 +20,7 @@ uint32_t orbit_now(void);
 void     orbit_art_ready(int album);         /* a cover finished loading: re-derive colours */
 void     orbit_hint(const char *msg);        /* a toast from the platform */
 const char *orbit_where(void);               /* "view|row|label|np", for tests */
+uint32_t orbit_prefs(void);                  /* ORBIT's own settings, packed, to keep */
+void     orbit_set_prefs(uint32_t prefs);    /* ... and to put back, after orbit_init() */
 
 #endif

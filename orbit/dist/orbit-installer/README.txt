@@ -27,7 +27,10 @@ your iPod and copies the matching one.
 
 3. Eject the iPod, unplug it, and open ORBIT from Shortcuts > ORBIT, or from
    Plugins > Applications > orbit. Hold MENU for a second to leave it; the
-   music keeps playing.
+   music keeps playing. Hold the play/pause button for the options (Play Next,
+   Add to Up Next, Delete, Sleep Timer, Switch Off). To have ORBIT open
+   whenever the iPod starts, turn on Settings > Open at power-on inside it
+   (Rockbox 4.0 and later).
 
 If the installer says no build fits, your Rockbox is a version other than
 those three. Either install Rockbox 4.0 with Rockbox Utility, or unzip

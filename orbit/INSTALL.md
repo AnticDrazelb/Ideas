@@ -111,10 +111,10 @@ picked up the same way, by running *Update Now*, or automatically if you turn on
 
 **Plugins → Applications → orbit.**
 
-To make ORBIT the first thing you see whenever it powers on (Rockbox 4.0 and
-this repository's build):
-**Settings → General Settings → Startup/Shutdown → Start Screen → Open Plugin**,
-then pick **apps → orbit.rock**. Rockbox 3.15 can't start in a plugin; there,
+To make ORBIT the first thing you see whenever the iPod powers on, turn on
+**Settings → Open at power-on** inside ORBIT (Rockbox 4.0 and later, including
+this repository's build). Turning it off puts back whatever start screen Rockbox
+had before. Rockbox 3.15 can't start in a plugin, so the setting isn't there;
 the installer's **Shortcuts → ORBIT** is the quickest way in.
 
 ---
@@ -128,6 +128,7 @@ the installer's **Shortcuts → ORBIT** is the quickest way in.
 | **MENU** | back. In Now Playing, back to where you were |
 | **Hold MENU for a second** | leave ORBIT for Rockbox's own menus. The music keeps playing |
 | **⏯** | play/pause. With nothing playing, it carries on from where the music stopped, even after the iPod was off |
+| **Hold ⏯** (half a second) | the options for what's selected, or for the song playing: see below |
 | **⏭** | opens what's selected, like the centre button (handy once that button has worn). In Now Playing: the next song; **hold** to fast-forward |
 | **⏮** | back, like MENU. In Now Playing: the previous song, or the start of this one after 3 seconds; **hold** to rewind |
 | **Wheel on Now Playing** | volume, in notches of 2 dB: 16 to a full turn, each with a click. A touch, a brush or a resting thumb changes nothing; it takes a deliberate turn |
@@ -136,6 +137,55 @@ the installer's **Shortcuts → ORBIT** is the quickest way in.
 
 The wheel clicks through the iPod's built-in clicker, as Apple's software does.
 Turn that off in ORBIT's **Settings → Wheel clicks**.
+
+Everything works without the centre button: ⏭ opens, ⏮ goes back, and holding ⏯
+brings up the options.
+
+### The options (hold ⏯)
+
+| | |
+|---|---|
+| **Play Next** | the song (or album, or artist) plays straight after the one playing, ahead of anything else you queued |
+| **Add to Up Next** | it plays after everything you've queued, then the music carries on as it was. As on an iPhone |
+| **Go to Album / Go to Artist** | from a song or Now Playing |
+| **Delete Song… / Delete Album…** | asks first, on **Cancel**. See below |
+| **Sleep Timer** | 15 minutes to 2 hours, or Off. It's Rockbox's own timer: the music fades and the iPod switches off |
+| **Switch Off** | saves where the music is, then switches off. Holding ⏯ doesn't switch off while ORBIT is open (on Rockbox 3.15 it still does after about two seconds: 3.15 can't be told otherwise) |
+
+With nothing playing, Play Next and Add to Up Next just play what you picked.
+
+### Deleting songs
+
+**Delete Song…** and **Delete Album…** remove the songs for good, everywhere on
+the iPod:
+- the music files;
+- for songs synced by iTunes or Finder, their entries in the iPod's iTunes
+  database (`iPod_Control/iTunes/iTunesDB`): the song list, its sorted indexes,
+  every playlist, the play counts the iPod has been keeping since the last sync,
+  and On-The-Go playlists. So the next sync finds the iPod consistent, without
+  the songs;
+- the song from the queue, if it's in it. If it was playing, the next song
+  plays; if nothing's left, the music stops.
+
+Before each change ORBIT keeps the iTunes files as they were, as
+`iTunesDB.orbit-backup` and so on next to them. It writes the new files beside
+the old ones, reads them back, and only then swaps them in, so switching off or
+a flat battery midway leaves the old files or the new ones, never half of each.
+To undo the last deletion's change to iTunes' list, rename the `.orbit-backup`
+files back (the music files themselves are gone).
+
+If iTunes or Finder syncs your whole library to the iPod automatically, it will
+copy a deleted song back at the next sync if it's still on the computer. Delete
+it there too, or manage the iPod's music manually.
+
+Rockbox's own database keeps listing deleted songs until it next updates
+(**Settings → General Settings → Database → Update Now**, or *Auto Update*).
+ORBIT remembers what it deleted and leaves them out meanwhile.
+
+**Settings → Remove duplicates** finds songs that are on the iPod more than once
+(same album, track number and title, and the same length to within 2 seconds).
+It lists the extra copies, then deletes them all at once, the same way. Of each
+set it keeps the copy iTunes knows about, or else the one with the best bitrate.
 
 ORBIT drives Rockbox's own player, so playback carries on outside ORBIT. Opening
 ORBIT again picks up whatever is playing. The top of the home screen is always
@@ -159,7 +209,7 @@ or **Shuffle All** opens Now Playing straight away.
   daily build of 17 December 2026 (`406411b`),** each in Rockbox's own nano 2G
   simulator (real Rockbox firmware, built for the desktop). The daily build ran
   the development `orbit.rock` unchanged, as your iPod would. An automated run
-  of 62 checks passes on each (60 on 3.15, which can't start in a plugin):
+  of 93 checks passes on each (89 on 3.15, which can't start in a plugin):
   - the library read from Rockbox's database;
   - cover art stored every way there is, each compared pixel by pixel with the
     original picture, including artwork iTunes keeps in its own database;
@@ -175,6 +225,20 @@ or **Shuffle All** opens Now Playing straight away.
     loading its database;
   - opening ORBIT before Rockbox has a music database, or while its database
     isn't ready;
+  - the options on hold ⏯, and holding it longer not switching off;
+  - Play Next and Add to Up Next, checked by playing the queue through, in
+    an album and in a shuffled one;
+  - the sleep timer on and off;
+  - deleting a song iTunes synced, then reading the iPod's iTunes files back
+    with libgpod (the library other iPod managers use): every other song with
+    its play count, every playlist and On-The-Go playlist without it, the sorted
+    indexes exactly as libgpod writes them, and the backups; deleting the song
+    that's playing, and the album that's playing;
+  - Remove duplicates keeping the right copies;
+  - deleted songs staying out until Rockbox's database catches up;
+  - Switch Off, then ORBIT opening by itself at power-on with the song to
+    carry on, coming back by itself after USB, and Rockbox's menu again once
+    the setting is off;
   - a 2,400-song library, under the iPod's real memory budget.
 
   The wheel itself (finger positions, which the simulator can't produce) is
@@ -184,12 +248,13 @@ or **Shuffle All** opens Now Playing straight away.
   [`tools/coretest.js`](tools/coretest.js). The installer was tested
   against iPod folders made from each version's real plugins, on macOS-style and
   Windows paths.
-- **On a real iPod,** ORBIT starts and draws as it does in the simulator. Still
-  to confirm there:
-  - How the wheel feels at the iPod's sampling rate.
-  - Real frame times.
-  - How long the library takes to load on the iPod's flash.
-- **Library size:** about 1,900 songs (1,800 on Rockbox 3.15). A full 4 GB nano
+- **On a real iPod,** ORBIT runs with its owner's library, covers and playback.
+  Still to measure there: real frame times, and how long the library takes to
+  load on the iPod's flash.
+- **Long lists:** an album shows its first 128 songs and an artist their first
+  128 albums; Play Next and Up Next take up to 512 songs at once. (Longer
+  lists come with playlists, next.)
+- **Library size:** about 2,000 songs (1,900 on Rockbox 3.15). A full 4 GB nano
   holds around 1,000. Past that ORBIT shows the first part and says so.
 - **Cover art,** first found wins:
   1. **The artwork iTunes put on the iPod,** for songs synced with iTunes or

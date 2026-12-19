@@ -1,12 +1,21 @@
 /* mkitdb: give a folder the iTunes database and artwork database that
  * iTunes would write when syncing a nano 2G, using libgpod (the library
  * gtkpod, Rhythmbox and others sync iPods with). For ORBIT's tests: it reads
- * the covers iTunes leaves in iPod_Control/Artwork.
+ * the covers iTunes leaves in iPod_Control/Artwork, and edits the database
+ * when songs are deleted.
  *
- *   mkitdb MOUNTPOINT LIST
+ *   mkitdb MOUNTPOINT LIST      write the database
+ *   mkitdb dump MOUNTPOINT      what libgpod reads there (Play Counts and
+ *                               On-The-Go playlists included), one line each:
+ *                                 T <tab> path <tab> title <tab> play count
+ *                                 P <tab> name <tab> path <tab> path ...
+ *                               (the master playlist's name starts with *)
+ *   mkitdb rewrite DB DIR       read the database file DB alone and write it
+ *                               again as DIR/iPod_Control/iTunes/iTunesDB, as
+ *                               libgpod writes one (its indexes made afresh)
  *
  * LIST has a line per song, tab-separated:
- *   path-on-the-iPod  title  artist  album-artist  album  track-no  ms  cover-image-or-"-"
+ *   path-on-the-iPod  title  artist  album-artist  album  track-no  ms  cover-image-or-"-"  playlist-or-"-"
  * The songs' files must already be in place under MOUNTPOINT.
  *
  * Build: cc mkitdb.c $(pkg-config --cflags --libs libgpod-1.0) -o mkitdb
@@ -17,9 +26,42 @@
 #include <string.h>
 #include <sys/stat.h>
 
+static int dump(const char *mount)
+{
+    GError *err = NULL;
+    Itdb_iTunesDB *db = itdb_parse(mount, &err);
+    if (!db) { fprintf(stderr, "parse: %s\n", err ? err->message : "?"); return 1; }
+    for (GList *l = db->tracks; l; l = l->next) {
+        Itdb_Track *t = l->data;
+        printf("T\t%s\t%s\t%u\n", t->ipod_path, t->title ? t->title : "", t->playcount);
+    }
+    for (GList *l = db->playlists; l; l = l->next) {
+        Itdb_Playlist *pl = l->data;
+        printf("P\t%s%s", itdb_playlist_is_mpl(pl) ? "*" : "", pl->name);
+        for (GList *m = pl->members; m; m = m->next) printf("\t%s", ((Itdb_Track *)m->data)->ipod_path);
+        printf("\n");
+    }
+    itdb_free(db);
+    return 0;
+}
+
+static int rewrite(const char *file, const char *dir)
+{
+    GError *err = NULL;
+    Itdb_iTunesDB *db = itdb_parse_file(file, &err);
+    if (!db) { fprintf(stderr, "parse: %s\n", err ? err->message : "?"); return 1; }
+    char path[4096];
+    snprintf(path, sizeof path, "%s/iPod_Control/iTunes/iTunesDB", dir);
+    if (!itdb_write_file(db, path, &err)) { fprintf(stderr, "write: %s\n", err ? err->message : "?"); return 1; }
+    itdb_free(db);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 3) { fprintf(stderr, "usage: mkitdb MOUNTPOINT LIST\n"); return 2; }
+    if (argc == 3 && !strcmp(argv[1], "dump")) return dump(argv[2]);
+    if (argc == 4 && !strcmp(argv[1], "rewrite")) return rewrite(argv[2], argv[3]);
+    if (argc != 3) { fprintf(stderr, "usage: mkitdb MOUNTPOINT LIST | dump MOUNTPOINT | rewrite DB DIR\n"); return 2; }
     GError *err = NULL;
     /* xA426: a 4 GB silver nano, second generation */
     if (!itdb_init_ipod(argv[1], "xA426", "ORBIT test", &err)) {
@@ -35,10 +77,10 @@ int main(int argc, char **argv)
     int n = 0, covers = 0;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
-        char *fld[8];
+        char *fld[9];
         int k = 0;
-        for (char *p = strtok(line, "\t"); p && k < 8; p = strtok(NULL, "\t")) fld[k++] = p;
-        if (k != 8) continue;
+        for (char *p = strtok(line, "\t"); p && k < 9; p = strtok(NULL, "\t")) fld[k++] = p;
+        if (k != 9) continue;
         Itdb_Track *t = itdb_track_new();
         t->title = g_strdup(fld[1]);
         t->artist = g_strdup(fld[2]);
@@ -62,6 +104,11 @@ int main(int argc, char **argv)
         if (strcmp(fld[7], "-")) {
             if (!itdb_track_set_thumbnails(t, fld[7])) { fprintf(stderr, "cover: %s\n", fld[7]); return 1; }
             covers++;
+        }
+        if (strcmp(fld[8], "-")) {                   /* one of the user's playlists */
+            Itdb_Playlist *pl = itdb_playlist_by_name(db, fld[8]);
+            if (!pl) { pl = itdb_playlist_new(fld[8], FALSE); itdb_playlist_add(db, pl, -1); }
+            itdb_playlist_add_track(pl, t, -1);
         }
         n++;
     }

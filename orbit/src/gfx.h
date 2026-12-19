@@ -6,7 +6,11 @@
 #define LCD_W 176
 #define LCD_H 132
 
+#ifdef ORBIT_FB_POINTER
+extern uint16_t *fb;                /* the platform's own frame buffer (LCD_W wide), set before the first frame */
+#else
 extern uint16_t fb[LCD_W * LCD_H];
+#endif
 
 /* Colours travel as 0xRRGGBB and are packed to RGB565 at the last moment, so
  * anything that animates colour (the accent crossfade, the blurred backdrop)

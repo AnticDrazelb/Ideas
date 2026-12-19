@@ -289,6 +289,49 @@ class Sim:
         self.key(SELECT, gap=0.8)
         return n
 
+    def options(self, secs=0.8):
+        """hold ⏯: ORBIT's options for what's selected"""
+        n = self.mark()
+        self.hold(PLAY, secs)
+        if not self.wait(r"^ui Options\|", n, 2):
+            raise Fail("holding ⏯ didn't bring up the options (at %r)" % (self.where(),))
+        time.sleep(0.3)
+        return n
+
+    def option(self, label):
+        """one of the options: returns the trace index before choosing it"""
+        self.options()
+        return self.open(label)
+
+    def labels(self, limit=30):
+        """every row of the list on screen, top to bottom"""
+        for _ in range(limit):
+            w = self.where()
+            if w and w[1] == 0:
+                break
+            self.key(self.up_key, gap=0.3)
+        out = []
+        for _ in range(limit):
+            w = self.where()
+            out.append(w[2])
+            self.key(self.down_key, gap=0.35)
+            if self.where() == w:
+                self.key(self.down_key, gap=0.5)       # (a key can go missing)
+                if self.where() == w:
+                    break
+        return out
+
+    def exited(self, secs):
+        """did the simulator quit by itself (the iPod switching off)?"""
+        if not self.proc:
+            return True
+        try:
+            self.proc.wait(secs)
+        except subprocess.TimeoutExpired:
+            return False
+        self.proc = None
+        return True
+
 
 # ------------------------------------------------------------ checks
 
@@ -320,6 +363,61 @@ def cover_error(cache_file, expected_png):
         er, eg, eb = exp[i % 64, i // 64]
         err += abs(r - er) + abs(g - eg) + abs(b - eb)
     return err / (len(px) * 3)
+
+
+def itdb_dump(lib, mount):
+    """what libgpod (the library iTunes alternatives sync with) reads in the
+    iPod's iTunes folder: songs {path: (title, plays)}, in order, and
+    playlists {name: [paths]} (the master playlist's name starts with *)"""
+    r = subprocess.run([os.path.join(lib, "itunes-covers", "mkitdb"), "dump", mount],
+                       capture_output=True, text=True)
+    if r.returncode:
+        return None, None
+    songs, lists = {}, {}
+    for ln in r.stdout.splitlines():
+        f = ln.split("\t")
+        if f[0] == "T":
+            songs[f[1]] = (f[2], int(f[3]))
+        elif f[0] == "P":
+            lists[f[1]] = f[2:]
+    return songs, lists
+
+
+def itdb_indexes(path):
+    """the master playlist's sort indexes (mhod 52) and their letter tables
+    (mhod 53), raw, from each list of playlists in an iTunesDB"""
+    d = open(path, "rb").read()
+    u32 = lambda o: struct.unpack_from("<I", d, o)[0]
+    if d[:4] != b"mhbd":
+        return None
+    out, p = [], u32(4)
+    for _ in range(u32(20)):
+        if d[p:p + 4] != b"mhsd":
+            return None
+        hl, total, typ = u32(p + 4), u32(p + 8), u32(p + 12)
+        if typ in (2, 3):
+            q = p + hl
+            lhl, count = u32(q + 4), u32(q + 8)
+            q += lhl
+            for _ in range(count):
+                yhl, ytotal, nmhod = u32(q + 4), u32(q + 8), u32(q + 12)
+                if d[q + 20]:                               # the master playlist
+                    m = q + yhl
+                    for _ in range(nmhod):
+                        mtotal, mtype = u32(m + 8), u32(m + 12)
+                        if mtype in (52, 53):
+                            out.append((typ, d[m:m + mtotal]))
+                        m += mtotal
+                q += ytotal
+        p += total
+    return out
+
+
+def itdb_rewrite(lib, db, out):
+    """libgpod reads an iTunesDB and writes it again, its indexes made afresh"""
+    os.makedirs(os.path.join(out, "iPod_Control", "iTunes"), exist_ok=True)
+    r = subprocess.run([os.path.join(lib, "itunes-covers", "mkitdb"), "rewrite", db, out], capture_output=True)
+    return os.path.join(out, "iPod_Control", "iTunes", "iTunesDB") if not r.returncode else None
 
 
 def run(simdir, dbtool, lib, out, big=None):
@@ -640,6 +738,367 @@ def run(simdir, dbtool, lib, out, big=None):
             rep.check("and hold MENU still leaves it", sim.wait(r"^exit$", n, 3))
             sim.stop()
             sim.start_in(None)
+
+        # ---------------------------------------------------- the options: hold ⏯
+        itunes = os.path.join(sim.disk, "iPod_Control", "iTunes")
+        on_disk = lambda p: os.path.join(sim.disk, p.lstrip(":/").replace(":", "/"))
+        songs0, lists0 = itdb_dump(lib, sim.disk)
+        by_title = {t: p for p, (t, _) in (songs0 or {}).items()}
+        sim.start_in(None)                              # Rockbox's settings as at the start: shuffle off
+        sim.start()
+        sim.launch()
+        sim.open("Albums")
+        sim.open("Night Ferry")
+        sim.select_row(night[0])
+        n = sim.options()
+        w = sim.where()
+        lines = sim.read()[n:]
+        rep.check("hold ⏯ brings up the options for the selected song (and leaves the music alone)",
+                  w and w[0] == "Options" and w[2] == "Play Next"
+                  and not any(l.startswith(("toggle", "play n=")) for l in lines), w)
+        sim.lcd("15-options")
+        opts = sim.labels()
+        rep.check("a song's options (no Go to Album: it's the album on screen)",
+                  opts == ["Play Next", "Add to Up Next", "Go to Artist", "Delete Song…", "Sleep Timer", "Switch Off"],
+                  opts)
+        sim.key(MENU, gap=0.6)
+        w = sim.where()
+        rep.check("MENU puts them away", w and w[0] == "Night Ferry", w)
+        if api_no >= 273:
+            # Rockbox switches off once ⏯ has been held about 2.9 s (41 button
+            # repeats); not while ORBIT uses it (3.15 can't be told, so there it
+            # still does). The control, at the end, holds it outside ORBIT.
+            n = sim.mark()
+            sim.hold(PLAY, 4.5)
+            w = sim.where()
+            rep.check("holding ⏯ longer doesn't switch the iPod off while ORBIT runs",
+                      not sim.exited(2) and w and w[0] == "Options", w)
+            sim.key(MENU, gap=0.6)
+
+        # ---------------------------------------------------- Play Next and Up Next
+        sim.select_row(night[0])
+        n = sim.open(night[0])
+        m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 10)
+        rep.check("play an album from its first song", m and m.groups() == ("0", "8", night[0]), m and m.group(0))
+        sim.act(PLAY, r"^toggle playing=0")             # paused: the test songs are short
+        sim.key(MENU, gap=0.6)                          # Now Playing away
+        sim.key(MENU, gap=0.8)                          # back to the albums
+        ins = []
+        for album, title, how in (("Field Notes", "Barn Owl", "Add to Up Next"),
+                                  ("Field Notes", "Skylark", "Add to Up Next"),
+                                  ("Field Notes", "Hedgerow", "Play Next"),
+                                  ("Glasshouse", "Mirrors", "Add to Up Next")):
+            w = sim.where()
+            if w[0] != album:
+                if w[0] != "Albums":
+                    sim.key(MENU, gap=0.8)
+                sim.open(album)
+            sim.select_row(title)
+            n = sim.option(how)
+            m = sim.wait(r"^insert n=(\d+) next=(\d) .*count=(\d+)", n, 5)
+            ins.append(m and m.groups())
+            time.sleep(0.5)
+        rep.check("Add to Up Next, Up Next, Play Next, Up Next: each goes in",
+                  ins == [("1", "0", "9"), ("1", "0", "10"), ("1", "1", "11"), ("1", "0", "12")], ins)
+        w = sim.where()
+        rep.check("and the list stays where it was", w and w[0] == "Glasshouse" and w[2] == "Mirrors" and not w[3], w)
+        sim.back_home()
+        sim.select_row("Now Playing", up_first=True)
+        sim.key(SELECT, gap=0.8)
+        sim.act(PLAY, r"^toggle playing=1")
+        order = []
+        for _ in range(5):
+            n = sim.act(NEXT, r"^next$")
+            m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 10)
+            order.append(m and (int(m.group(1)), m.group(3)))
+        count = sim.last(r"^now track=\d+ pos=(-?\d+) count=(\d+)")
+        rep.check("they play in iPhone order: Play Next first, then Up Next in the order added, then the album",
+                  order == [(1, "Hedgerow"), (2, "Barn Owl"), (3, "Skylark"), (4, "Mirrors"), (5, night[1])]
+                  and count and count.group(2) == "12", order)
+
+        # ---------------------------------------------------- the sleep timer
+        n = sim.option("Sleep Timer")
+        sim.select_row("15")
+        sim.lcd("16-sleep-timer")
+        n = sim.mark()
+        sim.key(SELECT, gap=0.8)
+        st = sim.wait(r"^sleep minutes=(\d+) left=(\d+)", n, 3)
+        w = sim.where()
+        rep.check("Sleep Timer: 15 minutes, Rockbox's own timer (it fades out and switches off)",
+                  st and st.group(1) == "15" and 840 <= int(st.group(2)) <= 900 and w and w[3] == 1,
+                  "%s / %s" % (st and st.group(0), w))
+        sim.option("Sleep Timer")
+        sim.select_row("0", up_first=True)
+        n = sim.mark()
+        sim.key(SELECT, gap=0.8)
+        st = sim.wait(r"^sleep minutes=(\d+) left=(\d+)", n, 3)
+        rep.check("and Off", st and st.groups() == ("0", "0"), st and st.group(0))
+        sim.key(MENU, gap=0.6)
+
+        # ---------------------------------------------------- Up Next in a shuffled queue
+        # (Rockbox's shuffled queues wrap round the end of its list)
+        sim.back_home()
+        sim.open("Settings")
+        sim.select_row("Shuffle")
+        n = sim.mark()
+        sim.key(SELECT, gap=0.8)
+        on = sim.wait(r"^shuffle on=1$", n, 3)
+        sim.back_home()
+        sim.open("Albums")
+        sim.open("Night Ferry")
+        n = sim.open(night[0])
+        p = sim.wait(r"^play n=(\d+) .*shuffle=(\d)", n, 10)
+        sim.wait(r"^now track=", n, 10)
+        sim.act(PLAY, r"^toggle playing=0")
+        sim.key(MENU, gap=0.6)
+        sim.key(MENU, gap=0.8)
+        sim.open("Field Notes")
+        ins = []
+        for title, how in (("Barn Owl", "Add to Up Next"), ("Hedgerow", "Play Next"), ("Skylark", "Add to Up Next")):
+            sim.select_row(title)
+            n = sim.option(how)
+            m = sim.wait(r"^insert n=(\d+) next=(\d) .*count=(\d+)", n, 5)
+            ins.append(m and m.groups())
+            time.sleep(0.5)
+        sim.back_home()
+        sim.select_row("Now Playing", up_first=True)
+        sim.key(SELECT, gap=0.8)
+        sim.act(PLAY, r"^toggle playing=1")
+        order = []
+        for _ in range(3):
+            n = sim.act(NEXT, r"^next$")
+            m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 10)
+            order.append(m and (int(m.group(1)), m.group(3)))
+        count = sim.last(r"^now track=\d+ pos=(-?\d+) count=(\d+)")
+        rep.check("in a shuffled album too: Play Next first, then Up Next in the order added",
+                  on and p and p.group(2) == "1" and ins == [("1", "0", "9"), ("1", "1", "10"), ("1", "0", "11")]
+                  and order == [(1, "Hedgerow"), (2, "Barn Owl"), (3, "Skylark")] and count and count.group(2) == "11",
+                  "%s / %s" % (ins, order))
+        sim.key(MENU, gap=0.6)
+        sim.back_home()
+        sim.open("Settings")
+        sim.select_row("Shuffle")
+        n = sim.mark()
+        sim.key(SELECT, gap=0.8)
+        sim.wait(r"^shuffle on=0$", n, 3)
+
+        # ---------------------------------------------------- deleting a song iTunes synced
+        sim.back_home()
+        sim.open("Albums")
+        sim.open("Weatherglass")
+        sim.select_row("Barometer")
+        sim.option("Delete Song…")
+        w = sim.where()
+        rep.check("Delete asks first, on Cancel", w and w[0] == "Delete" and w[2] == "Cancel", w)
+        sim.lcd("17-delete")
+        sim.key(FWD)
+        n = sim.mark()
+        sim.key(SELECT, gap=1.0)
+        d = sim.wait(r"^deleted n=(\d+) failed=(\d+) unreadable=(\d)", n, 30)
+        it = sim.wait(r"^itdb deleted=(\d+) tracks=(\d+) files=(\w+)", n, 1)
+        lb = sim.wait(r"^lib tracks=(\d+) albums=(\d+) artists=(\d+)$", n, 5)
+        baro = by_title.get("Barometer", "?")
+        rep.check("deleted: the file, and the song in iTunes' list along with its play counts and "
+                  "On-The-Go lists", d and d.groups() == ("1", "0", "0") and it
+                  and it.groups() == ("1", str(len(songs0) - 1), "f") and not os.path.exists(on_disk(baro))
+                  and lb and int(lb.group(1)) == exp["tracks"] - 1,
+                  "%s / %s / %s" % (d and d.group(0), it and it.group(0), lb and lb.group(0)))
+        w = sim.where()
+        rep.check("the album's list shows what's left", w and w[0] == "Weatherglass" and w[2] == "Front", w)
+        songs1, lists1 = itdb_dump(lib, sim.disk)
+        want = {p: v for p, v in songs0.items() if p != baro}
+        rep.check("libgpod reads the new list: every other song, each with its play count",
+                  songs1 == want and list(songs1) == list(want),
+                  songs1 and "%d songs" % len(songs1))
+        gone = lambda l: [p for p in l if p != baro]
+        rep.check("and the playlists without it: iTunes' own, and those made on the iPod",
+                  lists1 and lists1.get("Road Trip") == gone(lists0["Road Trip"])
+                  and lists1.get("OTG Playlist 1") == gone(lists0["OTG Playlist 1"])
+                  and lists1.get("OTG Playlist 2") == gone(lists0["OTG Playlist 2"])
+                  and lists1.get("*ORBIT test") == gone(lists0["*ORBIT test"]),
+                  lists1 and {k: len(v) for k, v in lists1.items()})
+        orig = os.path.join(lib, "iPod_Control", "iTunes", "iTunesDB")
+        mine = os.path.join(itunes, "iTunesDB")
+        fresh0 = itdb_rewrite(lib, orig, os.path.join(out, "rewrite-0"))
+        fresh1 = itdb_rewrite(lib, mine, os.path.join(out, "rewrite-1"))
+        i0, i1 = itdb_indexes(orig), itdb_indexes(mine)
+        rep.check("its sorted indexes are just what libgpod makes afresh (and the original's matched too)",
+                  fresh0 and fresh1 and i0 and len(i0) == 20 and itdb_indexes(fresh0) == i0
+                  and itdb_indexes(fresh1) == i1 and i1 != i0, i1 and len(i1))
+        bak = lambda f: os.path.join(itunes, f + ".orbit-backup")
+        lf = lambda *p: open(os.path.join(*p), "rb").read()
+        rep.check("the files as they were are kept, as backups",
+                  os.path.exists(bak("iTunesDB")) and lf(bak("iTunesDB")) == lf(orig)
+                  and lf(bak("Play Counts")) == lf(lib, "iPod_Control", "iTunes", "Play Counts")
+                  and lf(bak("OTGPlaylistInfo_1")) == lf(lib, "iPod_Control", "iTunes", "OTGPlaylistInfo_1")
+                  and not any(f.endswith(".orbit-new") for f in os.listdir(itunes)), sorted(os.listdir(itunes)))
+
+        # ---------------------------------------------------- deleting the song that's playing
+        sim.back_home()
+        sim.open("Albums")
+        sim.open("Field Notes")
+        n = sim.open("Hedgerow")
+        m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 10)
+        time.sleep(1)
+        sim.option("Delete Song…")
+        sim.key(FWD)
+        n = sim.mark()
+        sim.key(SELECT, gap=1.0)
+        q = sim.wait(r"^queue without deleted n=(\d+) at=(-?\d+) playing=(\d)", n, 30)
+        m2 = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 10)
+        rep.check("deleting the song that's playing: the next one plays",
+                  m and m.groups() == ("0", "3", "Hedgerow") and q and q.groups() == ("2", "0", "1")
+                  and m2 and m2.groups() == ("0", "2", "Barn Owl")
+                  and not os.path.exists(os.path.join(sim.disk, "Music", "Hollis & Pike", "Field Notes", "01 Hedgerow.mp3")),
+                  "%s / %s" % (q and q.group(0), m2 and m2.group(0)))
+
+        # ---------------------------------------------------- deleting an album
+        sim.back_home()
+        sim.open("Albums")
+        sim.open("Unmarked")
+        n = sim.open("Blank Road")
+        m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 10)
+        sim.key(MENU, gap=0.6)
+        sim.key(MENU, gap=0.8)
+        w = sim.where()
+        n = sim.option("Delete Album…")
+        sim.key(FWD)
+        n = sim.mark()
+        sim.key(SELECT, gap=1.0)
+        d = sim.wait(r"^deleted n=(\d+) failed=(\d+) unreadable=(\d)", n, 30)
+        it = sim.wait(r"^itdb deleted=(\d+) tracks=(\d+)", n, 1)
+        q = sim.wait(r"^queue without deleted n=(\d+) at=(-?\d+)", n, 1)
+        lb = sim.wait(r"^lib tracks=(\d+) albums=(\d+) artists=(\d+)$", n, 5)
+        time.sleep(0.5)
+        w2 = sim.where()
+        sim.back_home()
+        home = sim.labels()
+        rep.check("deleting the album that's playing: both songs, the music stops, the album's gone",
+                  w and w[2] == "Unmarked" and d and d.groups() == ("2", "0", "0") and it
+                  and it.groups() == ("2", str(len(songs0) - 3)) and q and q.groups() == ("0", "-1")
+                  and "Now Playing" not in home and lb and int(lb.group(2)) == len(exp["albums"]) - 1
+                  and w2 and w2[0] == "Albums" and w2[2] != "Unmarked",
+                  "%s / %s / %s / %s" % (d and d.group(0), lb and lb.group(0), w2, home))
+        songs2, lists2 = itdb_dump(lib, sim.disk)
+        rep.check("iTunes' list without them too",
+                  songs2 and len(songs2) == len(songs0) - 3 and by_title["Blank Road"] not in songs2
+                  and lists2["Road Trip"] == [p for p in lists1["Road Trip"] if p != by_title["Blank Road"]],
+                  songs2 and len(songs2))
+
+        # ---------------------------------------------------- duplicates
+        sim.back_home()
+        sim.open("Settings")
+        n = sim.open("Remove duplicates")
+        w = sim.where()
+        dup = sim.labels()
+        rep.check("Remove duplicates lists the extra copies", w and w[0] == "Duplicates" and dup
+                  and dup[0] == "Delete" and sorted(dup[1:]) == sorted(x["title"] for x in exp["dupes"]), dup)
+        sim.lcd("18-duplicates")
+        sim.select_row("Delete", up_first=True)
+        sim.key(SELECT, gap=0.8)
+        sim.key(FWD)
+        n = sim.mark()
+        sim.key(SELECT, gap=1.0)
+        d = sim.wait(r"^deleted n=(\d+) failed=(\d+) unreadable=(\d)", n, 30)
+        it = sim.wait(r"^itdb deleted=", n, 0)
+        kept = [on_disk(by_title["Tide Table"]),
+                os.path.join(sim.disk, "Music", "The Quiet Engines", "Saltwater Radio", "03 Buoy (2).mp3")]
+        rep.check("it keeps the copy iTunes knows, else the better one, and deletes the rest",
+                  d and d.groups() == ("2", "0", "0") and not it
+                  and not any(os.path.exists(on_disk(x["goes"])) for x in exp["dupes"])
+                  and all(os.path.exists(k) for k in kept), d and d.group(0))
+        sim.select_row("Remove duplicates")
+        n = sim.mark()
+        sim.key(SELECT, gap=0.8)
+        w = sim.where()
+        rep.check("and then finds none", w and w[0] == "Settings", w)
+
+        # ---------------------------------------------------- they stay deleted
+        n = sim.mark()
+        sim.hold(MENU, 1.6)
+        sim.wait(r"^exit$", n, 3)
+        time.sleep(1)
+        n = sim.mark()
+        sim.launch()
+        dk = sim.wait(r"^deleted known=(\d+) still_listed=(\d+)", n, 20)
+        lb = sim.wait(r"^lib tracks=(\d+) albums=(\d+) artists=(\d+) truncated=(\d)", n, 20)
+        sim.back_home()                                 # (the second key of the launch can reach ORBIT)
+        rep.check("next time, before Rockbox's database catches up, the deleted songs stay out",
+                  dk and dk.groups() == ("6", "6") and lb and int(lb.group(1)) == exp["tracks"] - 6
+                  and int(lb.group(2)) == len(exp["albums"]) - 1,
+                  "%s / %s" % (dk and dk.group(0), lb and lb.group(0)))
+
+        # ---------------------------------------------------- Switch Off, and opening at power-on
+        sim.open("Settings")
+        rows = sim.labels()
+        if api_no >= 273:
+            sim.select_row("Open at power-on", up_first=True)
+            n = sim.mark()
+            sim.key(SELECT, gap=0.8)
+            a = sim.wait(r"^autostart on=(\d) screen=(\d+)", n, 5)
+            rep.check("Open at power-on", "Open at power-on" in rows and a and a.group(1) == "1", a and a.group(0))
+        else:
+            rep.check("3.15 can't open a plugin at power-on, so there's no such setting",
+                      "Open at power-on" not in rows and "Remove duplicates" in rows, rows)
+        sim.back_home()
+        sim.open("Albums")
+        sim.open("Copper Sun")
+        n = sim.open("Wire")
+        sim.wait(r"^now track=", n, 10)
+        time.sleep(2)
+        sim.act(PLAY, r"^toggle playing=0")
+        n = sim.option("Switch Off")
+        off = sim.wait(r"^power off$", n, 3)
+        rep.check("Switch Off switches off (as holding ⏯ does in Rockbox)",
+                  off and sim.exited(20) and not sim.wait(r"^power off refused$", n, 0), off and off.group(0))
+        sim.stop()
+        n = sim.mark()
+        sim.start()
+        if api_no >= 273:
+            st = sim.wait(r"^start api=", n, 30)
+            r = sim.wait(r"^resumable index=(-?\d+) elapsed=(\d+) title=(.*)$", n, 15)
+            time.sleep(0.8)
+            w = sim.where()
+            rep.check("switched on again, ORBIT opens by itself, ready to carry on with the song",
+                      st and r and r.group(3) == "Wire" and w and w[0] == "Orbit" and w[2] == "Now Playing",
+                      "%s / %s" % (r and r.group(0), w))
+            sim.lcd("19-opened-at-power-on")
+            n = sim.mark()
+            sim.key("u", gap=2.5)                       # USB in ...
+            sim.key("u", gap=0.5)                       # ... and out
+            again = sim.wait(r"^start api=", n, 20)
+            ui = sim.wait(r"^ui ", n, 20)
+            rep.check("after USB (a sync), ORBIT comes back by itself", again and ui, again and again.group(0))
+            time.sleep(1)
+            sim.open("Settings")
+            sim.select_row("Open at power-on")
+            n = sim.mark()
+            sim.key(SELECT, gap=0.8)
+            a = sim.wait(r"^autostart on=(\d) screen=(\d+)", n, 5)
+            sim.option("Switch Off")
+            sim.exited(20)
+            sim.stop()
+            n = sim.mark()
+            sim.start()
+            time.sleep(4)
+            rep.check("Open at power-on off: Rockbox's menu again, as it was",
+                      a and a.group(1) == "0" and not sim.wait(r"^start api=", n, 0), a and a.group(0))
+        else:
+            n = sim.mark()
+            sim.launch()
+            r = sim.wait(r"^resumable index=(-?\d+) elapsed=(\d+) title=(.*)$", n, 15)
+            rep.check("switched on again, ORBIT is ready to carry on with the song",
+                      r and r.group(3) == "Wire", r and r.group(0))
+            n = sim.mark()
+            sim.key("u", gap=2.5)
+            sim.key("u", gap=0.5)
+            rep.check("USB: ORBIT gives way, as any plugin does on 3.15", sim.wait(r"^exit$", n, 10))
+        time.sleep(2)
+        sim.hold(PLAY, 4.5)
+        rep.check("(the control: outside ORBIT, Rockbox does switch off when ⏯ is held that long)",
+                  sim.exited(15))
+        sim.stop()
+        sim.start_in(None)
 
         # ---------------------------------------------------- a database that never gets ready
         # (its header spoiled: Rockbox keeps it but never opens it, as while
