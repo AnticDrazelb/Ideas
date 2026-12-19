@@ -318,7 +318,15 @@ class Sim:
     def option(self, label):
         """one of the options: returns the trace index before choosing it"""
         self.options()
-        return self.open(label)
+        n = self.open(label)
+        # Every option leaves the list (or switches off). If, after a while,
+        # nothing at all has happened and it's still there, the key went
+        # missing: press it again.
+        if label != "Switch Off" and not self.wait(r"^(ui (?!Options\|)|insert |toast |play |power )", n, 1.5):
+            w = self.where()
+            if w and w[0] == "Options" and w[2] == label:
+                self.key(SELECT, gap=0.8)
+        return n
 
     def labels(self, limit=30):
         """every row of the list on screen, top to bottom"""
