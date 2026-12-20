@@ -35,5 +35,6 @@ extern const font_t f_icons;
 #define I_SEARCH     24
 #define I_GENRE      25
 #define I_COMPOSER   26
+#define I_BOOK       27
 
 #endif

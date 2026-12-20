@@ -35,6 +35,9 @@ int         lib_delete(const int *ids, int n);
 /* Of two copies of a song, the one to keep ranks higher: the one iTunes
  * knows about, then the better-quality file. */
 int         lib_track_rank(int t);
+/* 1: an audiobook (as iTunes marks it), kept out of Shuffle and listed under
+ * Audiobooks, its album the book */
+int         lib_track_book(int t);
 
 /* Playlists, in one list by name: those synced from iTunes (only iTunes
  * changes them), and your own, made on the iPod (files in /Playlists, which

@@ -96,6 +96,7 @@ int main(int argc, char **argv)
         if (!strcmp(fld[1], "Mooring")) t->soundcheck = 3981;          /* -6 dB */
         if (!strcmp(fld[1], "Barometer")) t->soundcheck = 251;         /* +6 dB */
         if (!strcmp(fld[1], "Pilot Boat")) { t->remember_playback_position = 1; t->bookmark_time = 4000; }
+        if (!strcmp(fld[1], "Fence Line")) t->mediatype = ITDB_MEDIATYPE_AUDIOBOOK;     /* an audiobook */
         char full[4096];
         snprintf(full, sizeof full, "%s/%s", argv[1], fld[0]);
         struct stat st;

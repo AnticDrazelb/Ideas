@@ -187,7 +187,8 @@ measured on hardware.
     power-on, remove duplicates), toasts, and a lock screen on hold (the time,
     the battery, the song)
   - search on the wheel (artists, albums and songs, by the start of a word),
-    Genres, Composers, Shuffle Albums, and albums of any length
+    Genres, Composers, Audiobooks (by book, kept out of shuffling), Shuffle
+    Albums, and albums of any length
   - lyrics: timed (`.lrc`, the line being sung lit and followed) or plain
   - options on hold ⏯: Play Next and Add to Up Next (in iPhone order: Play Next
     goes first, Up Next after everything queued), Add to Playlist, the Up Next
@@ -235,7 +236,7 @@ measured on hardware.
     behaviour on each, and an installer that reads which one the iPod runs
 - Automated tests in Rockbox's own nano 2G simulator, which is real Rockbox
   firmware compiled for a PC (`rockbox/test/`), on 3.15, 4.0, the development
-  build and the 17 December 2026 daily build, 137 checks each (133 on 3.15):
+  build and the 17 December 2026 daily build, 138 checks each (134 on 3.15):
   - the library, every way a cover can be stored (checked pixel by pixel),
     iTunes artwork, playback, seeking, shuffle, repeat, volume, the end of an
     album, leaving and re-entering, resuming after power-off, booting straight
@@ -247,7 +248,7 @@ measured on hardware.
   - plays and star ratings written where iTunes reads them (checked with
     libgpod), and the smart playlists
   - Sound Check, a remembered place (read back with libgpod), crossfade,
-    genres, composers, lyrics from each kind of file, search, Shuffle Albums,
+    genres, composers, audiobooks, lyrics from each kind of file, search, Shuffle Albums,
     and the library read back from ORBIT's copy
   - a 2,400-song library under the iPod's real memory budget
 - Tests of the core itself (`tools/coretest.js`, on the WebAssembly build) for

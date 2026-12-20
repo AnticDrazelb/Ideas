@@ -723,8 +723,9 @@ def run(simdir, dbtool, lib, out, big=None):
         n = sim.open("Shuffle All")
         m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 20)
         p = sim.wait(r"^play n=(\d+) .* shuffle=1", n, 5)
-        rep.check("shuffle all", p and p.group(1) == str(exp["tracks"]) and m and m.group(1) == "0"
-                  and m.group(2) == str(exp["tracks"]), m and m.group(0))
+        music = exp["tracks"] - sum(len(c) for c in exp["books"].values())     # (audiobooks left out)
+        rep.check("shuffle all (not audiobooks)", p and p.group(1) == str(music) and m and m.group(1) == "0"
+                  and m.group(2) == str(music), m and m.group(0))
         sim.lcd("08-shuffle-all")
         time.sleep(1.5)
         n = sim.act(PLAY, r"^toggle playing=0")
@@ -1162,7 +1163,8 @@ def run(simdir, dbtool, lib, out, big=None):
         sim.wait(r"^shuffle on=0$", n, 3)
 
         # ---------------------------------------------------- plays and stars: smart playlists, and iTunes
-        st = sim.last(r"^stats songs=(\d+) matched=(\d+) play_counts=(\d) entry=(\d+) made=(\d) remembered=(\d+)$")
+        st = sim.last(r"^stats songs=(\d+) matched=(\d+) play_counts=(\d) entry=(\d+) made=(\d) remembered=(\d+) "
+                      r"books=(\d+)$")
         rep.check("iTunes' plays and stars read, with the iPod's Play Counts",
                   st and int(st.group(1)) == len(songs0) and int(st.group(2)) > len(songs0) // 2
                   and st.group(3) == "1" and st.group(5) == "0", st and st.group(0))
@@ -1250,7 +1252,7 @@ def run(simdir, dbtool, lib, out, big=None):
         rep.check("a song iTunes remembers your place in starts there (4 s), and keeps where it's paused, "
                   "where iTunes reads it (libgpod)" + (" (3.15: an .m4a it can't seek in left as iTunes has it)"
                                                        if api_no < 273 else ""),
-                  st and st.group(6) == "1" and ok,
+                  st and st.group(6) == "2" and ok,
                   "%s / %s / %s / %s" % (st and st.group(6), want, [l for l in sim.read()[n:] if l.startswith("bookmark")], bmk))
         sim.key(MENU, gap=0.6)
         sim.back_home()
@@ -1356,9 +1358,19 @@ def run(simdir, dbtool, lib, out, big=None):
         rep.check("a song found plays", now, now and now.group(0))
         sim.key(MENU, gap=0.6)
         sim.back_home()
+        sim.open("Audiobooks")
+        bw, bl = sim.where(), sim.labels()
+        sim.open("Wide Country")
+        cl = sim.labels()
+        sim.lcd("44-audiobook")
+        rep.check("Audiobooks: the songs iTunes marks so, by book (album), each with its chapters",
+                  bw and bw[0] == "Audiobooks" and bl == list(exp["books"]) and cl == exp["books"]["Wide Country"]
+                  and st and st.group(7) == "1", "%s / %s / %s" % (bl, cl, st and st.group(0)))
+        sim.back_home()
         n = sim.open("Shuffle Albums")
         p = sim.wait(r"^play n=(\d+) first=0 start=\d+ shuffle=0", n, 5)
-        rep.check("Shuffle Albums: every album, in turn, shuffle off", p and int(p.group(1)) == exp["tracks"],
+        music = exp["tracks"] - sum(len(c) for c in exp["books"].values())
+        rep.check("Shuffle Albums: every album, in turn, shuffle off (not audiobooks)", p and int(p.group(1)) == music,
                   p and p.group(0))
         time.sleep(1)
         sim.act(PLAY, r"^toggle playing=0")             # (no more plays counted from here)

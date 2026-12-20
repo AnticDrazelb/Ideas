@@ -247,6 +247,10 @@ MENU goes back to where you were (Now Playing, if you came from there).
 
 ### Audiobooks and podcasts
 
+**Audiobooks** on the home screen lists the audiobooks iTunes or Finder synced,
+one row per book; a book opens to its chapters. Audiobooks stay out of Shuffle
+All, Shuffle Albums and the smart playlists, as on Apple's iPods.
+
 Songs iTunes marks to remember their place (audiobooks, podcasts, or
 **Remember playback position** in a song's Options in iTunes) start where you
 left them, whether you left on the iPod or in iTunes. ORBIT keeps the place in
@@ -371,7 +375,7 @@ or **Shuffle All** opens Now Playing straight away.
   daily build of 17 December 2026 (`406411b`),** each in Rockbox's own nano 2G
   simulator (real Rockbox firmware, built for the desktop). The daily build ran
   the development `orbit.rock` unchanged, as your iPod would. An automated run
-  of 137 checks passes on each (133 on 3.15, which can't start in a plugin):
+  of 138 checks passes on each (134 on 3.15, which can't start in a plugin):
   - the library read from Rockbox's database;
   - cover art stored every way there is, each compared pixel by pixel with the
     original picture, including artwork iTunes keeps in its own database;

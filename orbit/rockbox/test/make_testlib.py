@@ -454,6 +454,7 @@ def main():
     expected["genres"] = sorted(set(GENRES.values()), key=str.lower) + ["Unknown Genre"]
     expected["composers"] = sorted(set(COMPOSERS.values()), key=str.lower) + ["Unknown Composer"]
     expected["road_trip"] = ROAD_TRIP
+    expected["books"] = {"Wide Country": ["Fence Line"]}             # (iTunes marks it an audiobook: mkitdb.c)
     pd = os.path.join(root, "Playlists")
     os.makedirs(pd, exist_ok=True)
     expected["playlists"] = {}

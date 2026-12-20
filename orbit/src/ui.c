@@ -61,8 +61,8 @@ enum { S_SHUFFLE, S_REPEAT, S_CROSSFADE, S_SOUNDCHECK, S_EQ, S_SPEAKER, S_LIGHT,
        S_AUTOSTART, S_DUPES };
 #define MAXSET 14
 /* the home screen's rows */
-enum { H_PLAYLISTS, H_ARTISTS, H_ALBUMS, H_SONGS, H_GENRES, H_COMPOSERS, H_SEARCH, H_SHUFFLE, H_SHUFFLE_AL,
-       H_SETTINGS, H_ABOUT };
+enum { H_PLAYLISTS, H_ARTISTS, H_ALBUMS, H_SONGS, H_GENRES, H_COMPOSERS, H_BOOKS, H_SEARCH, H_SHUFFLE,
+       H_SHUFFLE_AL, H_SETTINGS, H_ABOUT };
 /* what a name is being typed for */
 enum { N_NEW, N_NEW_ADD, N_RENAME, N_SEARCH };
 
@@ -244,13 +244,14 @@ static const struct { const char *label; int icon; uint32_t tile; } home_items[]
     { "Songs", I_SONG, RGB(46, 196, 104) },
     { "Genres", I_GENRE, RGB(0, 168, 176) },
     { "Composers", I_COMPOSER, RGB(196, 120, 64) },
+    { "Audiobooks", I_BOOK, RGB(232, 108, 44) },
     { "Search", I_SEARCH, RGB(232, 176, 0) },
     { "Shuffle All", I_SHUFFLE, RGB(102, 90, 238) },
     { "Shuffle Albums", I_SHUFFLE, RGB(168, 84, 228) },
     { "Settings", I_SETTINGS, RGB(120, 124, 138) },
     { "About", I_INFO, RGB(38, 138, 255) },
 };
-#define HOME_N 11
+#define HOME_N 12
 #define CARD_H 44
 
 static int has_card(const view_t *v) { return v->kind == V_HOME && v->had_card; }
@@ -376,34 +377,60 @@ static int opt_pl = -1, opt_pi, opt_uq = -1;   /* ... a song in a playlist, or i
 /* Playlists by handle: ORBIT's smart ones are -1..-SMART_N, the library's
  * 0 up; in the Playlists list, New Playlist, then the smart ones, then the
  * rest */
-/* A genre's or composer's songs are shown the same way, as handles from
- * -1000 down. */
-#define CAT_H(kind, i) (-1000 - ((i) * 2 + (kind)))
+/* A genre's, composer's or audiobook's songs are shown the same way, as
+ * handles from -1000 down. An audiobook is an album with songs iTunes marks
+ * as audiobooks: its chapters. */
+#define CAT_BOOK 2
+#define CAT_H(kind, i) (-1000 - ((i) * 3 + (kind)))
 static int is_cat(int h) { return h <= -1000; }
 static int is_smart(int h) { return h < 0 && h > -1000; }
-static int cat_kind(int h) { return (-1000 - h) & 1; }
-static int cat_i(int h) { return (-1000 - h) >> 1; }
+static int cat_kind(int h) { return (-1000 - h) % 3; }
+static int cat_i(int h) { return (-1000 - h) / 3; }
+static int books[ORBIT_MAX_ALBUMS], n_books = -1;   /* albums that are audiobooks; found when first asked */
+static int book_songs[512];
+static int cats_n(int kind)
+{
+    if (kind != CAT_BOOK) return lib_cats(kind);
+    if (n_books < 0) {
+        n_books = 0;
+        for (int al = 0; al < lib_albums() && n_books < ORBIT_MAX_ALBUMS; al++) {
+            int k = lib_album_tracks(al, book_songs, 512), b = 0;
+            for (int j = 0; j < k && !b; j++) b = lib_track_book(book_songs[j]);
+            if (b) books[n_books++] = al;
+        }
+    }
+    return n_books;
+}
+static const char *cat_name(int kind, int i) { return kind == CAT_BOOK ? lib_album(books[i]) : lib_cat(kind, i); }
+static const int *cat_songs(int kind, int i, int *n)
+{
+    if (kind != CAT_BOOK) return lib_cat_songs(kind, i, n);
+    int k = lib_album_tracks(books[i], book_songs, 512), m = 0;
+    for (int j = 0; j < k; j++) if (lib_track_book(book_songs[j])) book_songs[m++] = book_songs[j];
+    *n = m;
+    return book_songs;
+}
 static const char *pl_name(int h)
 {
-    return is_cat(h) ? lib_cat(cat_kind(h), cat_i(h)) : h < 0 ? smart_name(-1 - h) : lib_playlist(h);
+    return is_cat(h) ? cat_name(cat_kind(h), cat_i(h)) : h < 0 ? smart_name(-1 - h) : lib_playlist(h);
 }
 static int pl_own(int h) { return h >= 0 && lib_playlist_own(h); }
 static const int *pl_songs(int h, int *n)
 {
-    if (is_cat(h)) return lib_cat_songs(cat_kind(h), cat_i(h), n);
+    if (is_cat(h)) return cat_songs(cat_kind(h), cat_i(h), n);
     return h < 0 ? smart_songs(-1 - h, n) : lib_playlist_songs(h, n);
 }
 static int pl_size(int h) { int n = 0; if (h < 0) pl_songs(h, &n); else n = lib_playlist_size(h); return n; }
 static const char *pl_tag(int h) { return is_cat(h) ? "c" : pl_own(h) ? "1" : "0"; }
 static uint32_t pl_tile(int h)
 {
-    if (is_cat(h)) return cat_kind(h) ? RGB(196, 120, 64) : RGB(0, 168, 176);
+    if (is_cat(h)) return home_items[H_GENRES + cat_kind(h)].tile;
     return h < 0 ? RGB(150, 90, 240) : pl_own(h) ? RGB(236, 64, 170) : RGB(70, 128, 236);
 }
-static int pl_icon(int h) { return is_cat(h) ? (cat_kind(h) ? I_COMPOSER : I_GENRE) : h < 0 ? I_STAR : I_PLAYLIST; }
+static int pl_icon(int h) { return is_cat(h) ? home_items[H_GENRES + cat_kind(h)].icon : h < 0 ? I_STAR : I_PLAYLIST; }
 static char *pl_what(char *d, int h)
 {
-    if (is_cat(h)) return cat(d, cat_kind(h) ? " · composer" : " · genre");
+    if (is_cat(h)) return cat(d, cat_kind(h) == CAT_BOOK ? " · audiobook" : cat_kind(h) ? " · composer" : " · genre");
     if (h < 0) return cat(d, " · smart");
     return pl_own(h) ? d : cat(d, " · from iTunes");
 }
@@ -582,7 +609,7 @@ static void fill_view(view_t *v)
             v->key[0] = name_key(lib_artist(arg), 0);
         }
         break;
-    case V_CATS:     v->n = lib_cats(arg); v->title = arg ? "Composers" : "Genres"; break;
+    case V_CATS:     v->n = cats_n(arg); v->title = home_items[H_GENRES + arg].label; break;
     case V_RESULTS: {
         for (int a = 0; a < lib_artists() && n < MAXIDS; a++) if (word_match(lib_artist(a), query)) v->ids[n++] = (int16_t)a;
         v->cnt = n;
@@ -837,8 +864,8 @@ static void relink(void)
         } else if (v->kind == V_PLAYLIST && is_cat(v->arg)) {
             int k = cat_kind(v->arg);
             ok = 0;
-            for (int c = 0; c < lib_cats(k) && !ok; c++)
-                if (name_key(lib_cat(k, c), "c") == v->key[0]) { v->arg = CAT_H(k, c); ok = 1; }
+            for (int c = 0; c < cats_n(k) && !ok; c++)
+                if (name_key(cat_name(k, c), "c") == v->key[0]) { v->arg = CAT_H(k, c); ok = 1; }
         }
         if (!ok) { depth = MAX(1, i); break; }
         int sel = v->sel;
@@ -1205,7 +1232,11 @@ static void shuffle_albums(void)
         seed = seed * 1664525u + 1013904223u;
         int j = (int)((seed >> 8) % (uint32_t)(i + 1)), t = order[i]; order[i] = order[j]; order[j] = t;
     }
-    for (int i = 0; i < na && n < 512; i++) n += lib_album_tracks(order[i], scratch + n, 512 - n);
+    for (int i = 0; i < na && n < 512; i++) {                    /* (not audiobooks) */
+        int k = lib_album_tracks(order[i], scratch + n, 512 - n), m = n;
+        for (int j = 0; j < k; j++) if (!lib_track_book(scratch[n + j])) scratch[m++] = scratch[n + j];
+        n = m;
+    }
     if (!n) return;
     player_set_shuffle(0);
     player_play(scratch, n, 0);
@@ -1249,12 +1280,17 @@ static void activate(view_t *v)
         case H_SONGS:     push(V_SONGS, 0); break;
         case H_GENRES:    push(V_CATS, CAT_GENRE); break;
         case H_COMPOSERS: push(V_CATS, CAT_COMPOSER); break;
+        case H_BOOKS:     push(V_CATS, CAT_BOOK); break;
         case H_SEARCH:    name_start(N_SEARCH, T_NONE, -1); break;
         case H_SHUFFLE_AL: shuffle_albums(); break;
         case H_SHUFFLE: {
             if (!n_titles) return;
-            char m[40]; char *d = cat(m, "Shuffling "); d = num(d, n_titles); cat(d, " songs");
-            player_play_shuffled(all_by_title, n_titles);
+            static int songs[ORBIT_MAX_TRACKS];         /* (audiobooks left out, as on any iPod) */
+            int n = 0;
+            for (int j = 0; j < n_titles; j++) if (!lib_track_book(all_by_title[j])) songs[n++] = all_by_title[j];
+            if (!n) return;
+            char m[40]; char *d = cat(m, "Shuffling "); d = num(d, n); cat(d, " songs");
+            player_play_shuffled(songs, n);
             toast(I_SHUFFLE, m);
             open_np();
             break;
@@ -1349,7 +1385,7 @@ static void activate(view_t *v)
 static const char *row_name(view_t *v, int i)
 {
     if (v->kind == V_SONGS) return lib_track(all_by_title[i]);
-    if (v->kind == V_CATS) return lib_cat(v->arg, i);
+    if (v->kind == V_CATS) return cat_name(v->arg, i);
     if (v->kind == V_ARTISTS) return lib_artist(i);
     if (v->kind == V_PLAYLISTS && i > 0) return pl_name(pl_at(i));
     return 0;
@@ -1498,9 +1534,9 @@ static void draw_row(view_t *v, int i, int y, int h, int t)
         icon(home_items[k].icon, 12, y + 5, WHITE, 256);
         text(&f_body, 34, y + 15, home_items[k].label, c1, 256);
         if (k != H_SHUFFLE && k != H_SHUFFLE_AL) icon(I_CHEVRON, LCD_W - 18, y + 7, c3, 256);
-        if (k <= H_COMPOSERS) {
+        if (k <= H_BOOKS) {
             num(buf, k == H_PLAYLISTS ? lib_playlists() + SMART_N : k == H_ARTISTS ? lib_artists()
-                   : k == H_ALBUMS ? lib_albums() : k == H_SONGS ? lib_tracks() : lib_cats(k == H_COMPOSERS));
+                   : k == H_ALBUMS ? lib_albums() : k == H_SONGS ? lib_tracks() : cats_n(k - H_GENRES));
             text_right(&f_small, LCD_W - 24, y + 15, buf, c3, 256);
         }
         return;
@@ -1511,8 +1547,8 @@ static void draw_row(view_t *v, int i, int y, int h, int t)
         icon(I_CHEVRON, LCD_W - 18, y + 7, c3, 256);
         return;
     case V_CATS:
-        if (sel) marquee(&f_body, 14, y + 15, 136, lib_cat(v->arg, i), c1, 256, v->sel_t);
-        else text_fit(&f_body, 14, y + 15, lib_cat(v->arg, i), 136, c1, 256);
+        if (sel) marquee(&f_body, 14, y + 15, 136, cat_name(v->arg, i), c1, 256, v->sel_t);
+        else text_fit(&f_body, 14, y + 15, cat_name(v->arg, i), 136, c1, 256);
         icon(I_CHEVRON, LCD_W - 18, y + 7, c3, 256);
         return;
     case V_LYRICS: {
@@ -1851,7 +1887,10 @@ static void draw_list(view_t *v)
     if (!v->n) {
         int y = MAX(70, y0 + header_h(v) + 30);
         text_center(&f_body, LCD_W / 2, y, v->kind == V_UPNEXT ? "Nothing up next" : v->kind == V_RESULTS ? "No matches"
-                    : v->kind == V_LYRICS ? "No words for this song" : "Nothing here yet", 160, TXT3, 256);
+                    : v->kind == V_LYRICS ? "No words for this song" : v->kind == V_CATS && v->arg == CAT_BOOK
+                    ? "No audiobooks" : "Nothing here yet", 160, TXT3, 256);
+        if (v->kind == V_CATS && v->arg == CAT_BOOK)
+            text_center(&f_small, LCD_W / 2, y + 16, "Those iTunes syncs show here", 160, TXT3, 256);
         if (v->kind == V_PLAYLIST && pl_own(v->arg))
             text_center(&f_small, LCD_W / 2, y + 16, "Hold play on a song to add it", 160, TXT3, 256);
         return;
@@ -2408,7 +2447,7 @@ void orbit_init(void)
 static void sort_titles(void)
 {
     int n = n_titles = MIN(lib_tracks(), ORBIT_MAX_TRACKS);
-    pk_i = -1;
+    pk_i = -1; n_books = -1;
     for (int i = 0; i < n; i++) all_by_title[i] = i;
     /* heapsort: in place, O(n log n), fine for a few thousand titles on an ARM9 */
     int *a = all_by_title;

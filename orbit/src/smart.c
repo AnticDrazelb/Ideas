@@ -1,5 +1,6 @@
 /* Smart playlists (smart.h): each a short ranked list, best first. */
 #include "smart.h"
+#include "lib.h"
 
 #define CAP 100
 typedef struct { int n, cap; int16_t id[CAP]; uint32_t key[CAP]; } rank_t;
@@ -38,6 +39,7 @@ void smart_reset(void)
 
 void smart_offer(int t, uint32_t added, uint32_t played, int plays, int stars)
 {
+    if (lib_track_book(t)) return;                          /* (audiobooks: not in these, as in iTunes) */
     if (added) put(&L[SM_ADDED], t, added);
     if (plays > 0) put(&L[SM_MOST], t, (uint32_t)plays);
     if (played) put(&L[SM_RECENT], t, played);
@@ -46,6 +48,7 @@ void smart_offer(int t, uint32_t added, uint32_t played, int plays, int stars)
 
 void smart_played(int t, uint32_t when, int plays)
 {
+    if (lib_track_book(t)) return;
     drop(&L[SM_RECENT], t); put(&L[SM_RECENT], t, when);
     drop(&L[SM_MOST], t); put(&L[SM_MOST], t, (uint32_t)plays);
     for (int i = 0; i < L[SM_TOP].n; i++)
@@ -54,6 +57,7 @@ void smart_played(int t, uint32_t when, int plays)
 
 void smart_rated(int t, int stars, int plays)
 {
+    if (lib_track_book(t)) return;
     drop(&L[SM_TOP], t);
     if (stars >= 4) put(&L[SM_TOP], t, top_key(stars, plays));
 }

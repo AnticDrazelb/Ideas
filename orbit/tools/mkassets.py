@@ -190,6 +190,11 @@ def i_composer(d, S, w, h):         # a quill
     d.polygon(S(11.4, 0.6, 6.0, 3.0, 2.2, 8.4, 3.6, 9.8, 9.0, 6.0), fill=255)
     d.line(S(3.0, 9.0, 0.8, 11.4), fill=255, width=int(1.3 * SS))
 
+def i_book(d, S, w, h):             # a book, its ribbon marking the place
+    d.rounded_rectangle(S(1.4, 0.6, 10.6, 11.4), radius=int(1.4 * SS), fill=255)
+    d.rectangle(S(3.0, 0.6, 3.9, 11.4), fill=0)
+    d.polygon(S(6.6, 0.6, 9.0, 0.6, 9.0, 5.6, 7.8, 4.4, 6.6, 5.6), fill=0)
+
 ICONS = [  # name, w, h, painter   (codepoint = index + 1)
     ('I_ARTIST', 12, 12, i_artist), ('I_ALBUM', 12, 12, i_album),
     ('I_SONG', 12, 12, i_song), ('I_SHUFFLE', 12, 12, i_shuffle),
@@ -204,6 +209,7 @@ ICONS = [  # name, w, h, painter   (codepoint = index + 1)
     ('I_PLUS', 12, 12, i_plus), ('I_BACKSPACE', 14, 10, i_backspace),
     ('I_STAR', 11, 11, i_star), ('I_SEARCH', 12, 12, i_search),
     ('I_GENRE', 12, 12, i_genre), ('I_COMPOSER', 12, 12, i_composer),
+    ('I_BOOK', 12, 12, i_book),
 ]
 
 def raster_icons():

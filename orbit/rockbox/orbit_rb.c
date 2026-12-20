@@ -2805,7 +2805,8 @@ static uint16_t *it_idx, *it_pr;        /* per track: its place in iTunes' list;
  * iTunes), bit 7 */
 static uint8_t *it_fx;
 #define FX_REMEMBER 0x80
-#define FX_DB(t) ((int)(it_fx[t] & 0x7f) - 64)
+#define FX_DB(t) ((int)(it_fx[t] & 0x3f) - 32)
+#define FX_BOOK 0x40
 static bool pc_ok;                      /* Play Counts there, matching iTunes' list */
 static uint32_t pc_hl, pc_el;           /* its header's and entries' lengths */
 #define MAC_EPOCH 2082844800u           /* iTunes counts seconds (local time) from 1904 */
@@ -2865,9 +2866,9 @@ static void stats_scan(void)
 {
     smart_reset();
     pc_ok = false;
-    for (int t = 0; t < ntrk; t++) { it_idx[t] = NO_IDX; it_pr[t] = 0; it_fx[t] = 64; }
+    for (int t = 0; t < ntrk; t++) { it_idx[t] = NO_IDX; it_pr[t] = 0; it_fx[t] = 32; }
     static struct { uint32_t i, ms; } seed[32];             /* places iTunes knows, for Play Counts */
-    int nseed = 0, remembered = 0;
+    int nseed = 0, remembered = 0, books = 0;
     int fd = rb->open(ITDB_FILE, O_RDONLY);
     if (fd < 0) return;
     static char name[MAX_PATH], tmp[MAX_PATH], fpath[256];
@@ -2923,10 +2924,12 @@ static void stats_scan(void)
                     rd_at(p + 104); uint32_t added = rd_le(4);
                     rd_at(p + 76); uint32_t sc = rd_le(4);
                     rd_at(p + 108); uint32_t bm = rd_le(4), pcbm = 0;
-                    bool remember = false;
+                    bool remember = false, book = false;
                     if (thl >= 0xD4) {
                         rd_at(p + 0xA6); remember = rd_byte() == 1;
-                        rd_at(p + 0xD0); remember |= (rd_le(4) & 0x0c) != 0;   /* podcast, audiobook */
+                        rd_at(p + 0xD0); uint32_t mt = rd_le(4);
+                        remember |= (mt & 0x0c) != 0;                         /* podcast, audiobook */
+                        book = (mt & 0x08) != 0;
                     }
                     fpath[0] = 0;
                     long q = p + thl;
@@ -2958,8 +2961,8 @@ static void stats_scan(void)
                         int stars = MIN(rating / 20, 5);
                         it_idx[t] = (uint16_t)i;
                         it_pr[t] = (uint16_t)(MIN(plays, 8191u) << 3 | (unsigned)stars);
-                        it_fx[t] = (uint8_t)((sc_db(sc) + 64) | (remember ? FX_REMEMBER : 0));
-                        remembered += remember;
+                        it_fx[t] = (uint8_t)((sc_db(sc) + 32) | (remember ? FX_REMEMBER : 0) | (book ? FX_BOOK : 0));
+                        remembered += remember; books += book;
                         if (remember && pc >= 0 && !pcbm && bm && nseed < 32) { seed[nseed].i = i; seed[nseed++].ms = bm; }
                         smart_offer(t, added, played, (int)plays, stars);
                         matched++;
@@ -2985,8 +2988,9 @@ static void stats_scan(void)
         if (ok && rb->rename(tmp, name) >= 0) pc_ok = true; else rb->remove(tmp);
     }
     for (int k = 0; k < nseed; k++) pc_rw(seed[k].i, 8, &seed[k].ms, true);
-    TRACE("stats songs=%lu matched=%d play_counts=%d entry=%lu made=%d remembered=%d", (unsigned long)ntr, matched,
-          pc_ok, (unsigned long)pc_el, !had && pc_ok, remembered);
+    TRACE("stats songs=%lu matched=%d play_counts=%d entry=%lu made=%d remembered=%d books=%d", (unsigned long)ntr,
+          matched, pc_ok, (unsigned long)pc_el, !had && pc_ok, remembered, books);
+    (void)books;
 }
 
 /* a song's entry in Play Counts: a play now, and/or its stars (-1 keep) */
@@ -4003,6 +4007,8 @@ static int survivor(int g)
 
 /* The better of two copies of a song: the one iTunes knows about, then the
  * one of higher quality (bit rate). */
+int lib_track_book(int t) { return t >= 0 && t < ntrk && (it_fx[t] & FX_BOOK); }
+
 int lib_track_rank(int t)
 {
     static char path[MAX_PATH];

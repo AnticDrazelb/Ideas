@@ -102,7 +102,7 @@ const BTN = { MENU: 1, PLAY: 2, PREV: 4, NEXT: 8, SELECT: 16, HOLD: 32 };
   press(BTN.NEXT); run(500);
   check('which opens Now Playing', where().np === 1, JSON.stringify(where()));
   press(BTN.MENU); run(500);
-  X.sim_wheel_step(4 * 8); run(500);
+  X.sim_wheel_step(4 * 9); run(500);
   check('Shuffle All is on the home screen', where().label === 'Shuffle All', JSON.stringify(where()));
   press(BTN.NEXT); run(300);
   check('and opens Now Playing at once', where().np === 1, JSON.stringify(where()));
@@ -194,7 +194,7 @@ const BTN = { MENU: 1, PLAY: 2, PREV: 4, NEXT: 8, SELECT: 16, HOLD: 32 };
 
   // ---- settings
   while (where().view !== 'Orbit') { press(BTN.MENU); run(400); }
-  X.sim_wheel_step(4 * 10); run(500);
+  X.sim_wheel_step(4 * 20); run(500);
   while (where().label !== 'Settings') { X.sim_wheel_step(-4); run(250); }
   press(BTN.NEXT); run(600);
   for (let i = 0; i < 8 && where().label !== 'Wheel clicks'; i++) { X.sim_wheel_step(4); run(250); }
@@ -451,7 +451,7 @@ const BTN = { MENU: 1, PLAY: 2, PREV: 4, NEXT: 8, SELECT: 16, HOLD: 32 };
     const top = smart('Top Rated');
     check('Top Rated lists a song rated 5', top.includes('Crosswind'), `${json()} ${top.length}: ${top.slice(0, 4)}`);
     // heard to the end: Recently Played, first
-    home(); go('Songs'); p3(BTN.NEXT); r3(600); for (let i = 0; i < 100 && w3().label !== 'Updraft'; i++) { Z.sim_wheel_step(4); r3(100); } p3(BTN.NEXT); r3(600);
+    home(); go('Songs'); p3(BTN.NEXT); r3(600); for (let i = 0; i < 200 && w3().label !== 'Updraft'; i++) { Z.sim_wheel_step(4); r3(260); } p3(BTN.NEXT); r3(600);
     Z.sim_seek(3600000); r3(800);
     const recent = smart('Recently Played');
     check('a song heard to the end leads Recently Played', recent[0] === 'Updraft', recent.slice(0, 3).join(','));
@@ -520,9 +520,23 @@ const BTN = { MENU: 1, PLAY: 2, PREV: 4, NEXT: 8, SELECT: 16, HOLD: 32 };
     check('MENU goes back to Now Playing', w3().np === 1, json());
     p3(BTN.MENU); r3(500);
 
+    // audiobooks: a book's chapters, kept out of shuffling
+    home(); go('Audiobooks'); p3(BTN.NEXT); r3(600);
+    const books = rowsOf();
+    check('Audiobooks: the books iTunes marks so', w3().view === 'Audiobooks' && books.join(',') === 'Winter Lighthouse', books.join(','));
+    p3(BTN.NEXT); r3(600);
+    const ch = rowsOf();
+    check('a book opens to its chapters', w3().view === 'Winter Lighthouse' && ch.length === 6 && ch[0] === 'Chapter One', ch.join(','));
+    p3(BTN.NEXT); r3(600);
+    check('which play from there', w3().np === 1 && Z.sim_queue() === 6, `${Z.sim_queue()}`);
+    p3(BTN.MENU); r3(500);
+    home(); go('Shuffle All'); p3(BTN.NEXT); r3(800);
+    check('Shuffle All leaves audiobooks out', Z.sim_queue() === Z.sim_tracks() - 6, `${Z.sim_queue()} of ${Z.sim_tracks()}`);
+    p3(BTN.MENU); r3(500);
+
     // shuffle albums
     home(); go('Shuffle Albums'); p3(BTN.NEXT); r3(800);
-    check('Shuffle Albums plays every album, whole', w3().np === 1 && Z.sim_queue() === Z.sim_tracks() && Z.sim_pos() === 0, `${Z.sim_queue()} of ${Z.sim_tracks()}`);
+    check('Shuffle Albums plays every album, whole (not audiobooks)', w3().np === 1 && Z.sim_queue() === Z.sim_tracks() - 6 && Z.sim_pos() === 0, `${Z.sim_queue()} of ${Z.sim_tracks()}`);
     p3(BTN.MENU); r3(500);
 
     // the sound, and Appearance

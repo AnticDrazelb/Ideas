@@ -72,6 +72,9 @@ static const album_t albums[] = {
     { "Weekend Gravity", 7, 2021, BLOBS, RGB(250, 222, 200), RGB(240, 118, 88), RGB(70, 70, 150), 0,
       { "Saturday Orbit", "Lazy Moon", "Brunch on Mars", "Slow Rotation", "Hammock Physics",
         "Sunday Scaries", "Lunar Laundry" } },
+    /* an audiobook (last: see lib_track_book) */
+    { "Winter Lighthouse", 1, 2020, WAVES, RGB(200, 214, 228), RGB(70, 96, 130), RGB(236, 196, 120), 0,
+      { "Chapter One", "Chapter Two", "Chapter Three", "Chapter Four", "Chapter Five", "Chapter Six" } },
 };
 #define NALB ((int)(sizeof albums / sizeof *albums))
 
@@ -112,6 +115,7 @@ int lib_track_album(int t)      { return t >= 0 && t < ntracks ? alb_live[track_
 int lib_track_no(int t)         { return t >= 0 && t < ntracks ? track_no[t] : 0; }
 uint32_t lib_track_ms(int t)    { return t >= 0 && t < ntracks ? track_ms[t] : 0; }
 int lib_track_rank(int t)       { return t >= 0 && t < ntracks && !track_copy[t]; }   /* the original beats a copy */
+int lib_track_book(int t)       { return t >= 0 && t < ntracks && track_cat[t] == NALB - 1; }
 /* the copies aren't iTunes', so they can't be rated */
 int lib_track_stars(int t)      { return t >= 0 && t < ntracks && !track_copy[t] ? track_stars[t] : -1; }
 int lib_rate(int t, int stars)
