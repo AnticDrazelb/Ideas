@@ -1229,25 +1229,25 @@ def run(simdir, dbtool, lib, out, big=None):
         n = sim.open("Mooring")
         d1 = sim.wait(r"^soundcheck track=\d+ db=(-?\d+)$", n, 10)
         sim.key(MENU, gap=0.6)
-        prevbm = sim.last(r"^bookmark save track=\d+ at=(\d+) saved=1$")    # (if it's played before)
-        want = int(prevbm.group(1)) if prevbm else 4000
         n = sim.open("Pilot Boat")
+        bk = sim.wait(r"^bookmark track=\d+ saved=(\d+)$", n, 10)          # 4 s from iTunes, unless played since
+        want = int(bk.group(1)) if bk else -1
         d2 = sim.wait(r"^soundcheck track=\d+ db=(-?\d+)$", n, 10)
         rep.check("Sound Check: each song as loud as iTunes measured (Mooring -6 dB, then Pilot Boat as it is)",
                   on and d1 and d1.group(1) == "-6" and d2 and d2.group(1) == "0",
                   "%s / %s / %s" % (on and on.group(0), d1 and d1.group(0), d2 and d2.group(0)))
-        res = sim.wait(r"^bookmark resume track=\d+ at=(\d+)$", n, 10)
-        time.sleep(2)
+        res = sim.wait(r"^bookmark resume track=\d+ at=(\d+)$", n, 15)
+        time.sleep(3)
         n2 = sim.act(PLAY, r"^toggle playing=0")
         sv = sim.wait(r"^bookmark save track=\d+ at=(\d+) saved=1$", n2, 3)
         r = subprocess.run([os.path.join(lib, "itunes-covers", "mkitdb"), "dump", sim.disk], capture_output=True, text=True)
         bmk = [int(f[5]) for f in (l.split("\t") for l in r.stdout.splitlines()) if f[0] == "T" and len(f) > 5 and f[2] == "Pilot Boat"]
         rep.check("a song iTunes remembers your place in starts there (4 s), and keeps where it's paused, "
                   "where iTunes reads it (libgpod)",
-                  st and st.group(6) == "1" and ((res and int(res.group(1)) == want) if want > 3000 else not res)
-                  and sv and int(sv.group(1)) > max(want, 0)
+                  st and st.group(6) == "1" and bk and ((res and int(res.group(1)) == want) if want > 3000 else not res)
+                  and sv and int(sv.group(1)) >= max(want, 1)
                   and bmk and abs(bmk[0] - int(sv.group(1))) < 100,
-                  "%s / %s / %s / %s / %s" % (st and st.group(6), want, res and res.group(0), sv and sv.group(0), bmk))
+                  "%s / %s / %s / %s" % (st and st.group(6), want, [l for l in sim.read()[n:] if l.startswith("bookmark")], bmk))
         sim.key(MENU, gap=0.6)
         sim.back_home()
         sim.open("Settings")
@@ -1632,8 +1632,13 @@ def run(simdir, dbtool, lib, out, big=None):
         sim.act(PLAY, r"^toggle playing=0")
         n = sim.option("Switch Off")
         off = sim.wait(r"^power off$", n, 3)
+        gone = off and sim.exited(20)
+        if off and not gone and sim.proc:                   # where it's stuck, for the log
+            bt = subprocess.run(["gdb", "-p", str(sim.proc.pid), "-batch", "-ex", "thread apply all bt 25"],
+                                capture_output=True, text=True, timeout=60).stdout
+            open(os.path.join(sim.out, "switch-off-hang.txt"), "w").write(bt)
         rep.check("Switch Off switches off (as holding ⏯ does in Rockbox)",
-                  off and sim.exited(20) and not sim.wait(r"^power off refused$", n, 0), off and off.group(0))
+                  gone and not sim.wait(r"^power off refused$", n, 0), off and off.group(0))
         sim.stop()
         n = sim.mark()
         sim.start()

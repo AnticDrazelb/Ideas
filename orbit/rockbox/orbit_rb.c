@@ -3054,7 +3054,7 @@ static void sc_apply(int t, bool force)
  * Play Counts (iTunes takes it from there at the next sync), and gone back
  * to when it plays again */
 static bool bm_pending, bm_paused;
-static long bm_saved_at, bm_try_at;
+static long bm_saved_at, bm_try_at, bm_there_at;
 static uint32_t bm_want;                /* the place to go back to, once it's started */
 static int bm_tries;
 static bool bm_remembers(int t) { return t >= 0 && t < ntrk && (it_fx[t] & FX_REMEMBER) && it_idx[t] != NO_IDX; }
@@ -3076,7 +3076,7 @@ static void stats_tick(void)
             bm_save(st_track, st_elapsed + 10000 >= st_len ? 0 : st_elapsed);
         sc_apply(t, false);
         bm_pending = bm_remembers(t); bm_paused = false;
-        bm_want = 0; bm_tries = 0; bm_saved_at = *rb->current_tick;
+        bm_want = 0; bm_tries = 0; bm_there_at = 0; bm_saved_at = *rb->current_tick;
         /* the one before went on to the next, or stopped, at its very end */
         if (st_track >= 0 && st_track < ntrk && !st_counted && st_len && st_elapsed + 2000 >= st_len)
             stats_count(st_track);
@@ -3088,14 +3088,21 @@ static void stats_tick(void)
     unsigned long e = id3->elapsed;
     if (bm_pending && !bm_want) {                           /* starting: back to where you were */
         uint32_t ms = 0;
-        if (e < 3000 && pc_rw(it_idx[t], 8, &ms, false) && ms > 3000 && ms + 5000 < id3->length) bm_want = ms;
-        else bm_pending = false;
+        if (e < 3000 && pc_rw(it_idx[t], 8, &ms, false)) {
+            TRACE("bookmark track=%d saved=%lu", t, (unsigned long)ms);
+            if (ms > 3000 && ms + 5000 < id3->length) bm_want = ms;
+        }
+        if (!bm_want) bm_pending = false;
     }
-    if (bm_pending) {                                       /* (until the seek takes: not as it loads) */
+    if (bm_pending) {           /* until the seek has taken, and stayed (not undone as the song loads) */
         long now = *rb->current_tick;
-        if (e + 1500 >= bm_want) { bm_pending = false; TRACE("bookmark resume track=%d at=%lu", t, (unsigned long)bm_want); }
-        else if (bm_tries >= 6) { bm_pending = false; TRACE("bookmark resume failed track=%d", t); }
-        else if (e > 0 && now - bm_try_at > HZ / 2) { rb->audio_ff_rewind((long)bm_want); bm_tries++; bm_try_at = now; }
+        bool there = e + 500 >= bm_want;
+        if (there && e >= bm_want + 10000) bm_pending = false;              /* moved on by hand */
+        else if (there && bm_there_at && now - bm_there_at >= HZ) {
+            bm_pending = false; TRACE("bookmark resume track=%d at=%lu", t, (unsigned long)bm_want);
+        } else if (there) { if (!bm_there_at) bm_there_at = now; }
+        else if (bm_tries >= 10 || now - bm_saved_at > 20 * HZ) { bm_pending = false; TRACE("bookmark resume failed track=%d", t); }
+        else { bm_there_at = 0; if (e > 0 && now - bm_try_at > HZ / 2) { rb->audio_ff_rewind((long)bm_want); bm_tries++; bm_try_at = now; } }
         if (bm_pending) return;
     }
     if (bm_remembers(t)) {                                  /* paused, or every half minute */
