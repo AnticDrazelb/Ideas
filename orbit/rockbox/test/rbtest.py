@@ -1630,8 +1630,14 @@ def run(simdir, dbtool, lib, out, big=None):
         # (afresh: the simulator's battery runs flat in 10 minutes, and 3.15's simulator, switched off
         # flat, waits for a disk it never spins down)
         sim.stop()
+        n = sim.mark()
         sim.start()
-        sim.launch()
+        if api_no >= 273:                               # (Open at power-on is on)
+            if not sim.wait(r"^ui ", n, 30):
+                raise Fail("ORBIT didn't open at power-on")
+            time.sleep(0.5)
+        else:
+            sim.launch()
         sim.back_home()
         sim.open("Albums")
         sim.open("Copper Sun")
