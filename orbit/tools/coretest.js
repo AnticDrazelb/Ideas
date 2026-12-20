@@ -550,7 +550,10 @@ const BTN = { MENU: 1, PLAY: 2, PREV: 4, NEXT: 8, SELECT: 16, HOLD: 32 };
       check('a film plays, full screen', f.view === 'Film' && f.sec >= 2 && f.st === '2' && lit(20, 112) > 176 * 80, `${JSON.stringify(f)} ${lit(20, 112)}`);
       r3(1600);                                   // 4.5 s: no words now, and the name and the bar gone
       const quiet = white(100, 132);
-      r3(1700);                                   // 6.2 s: two lines of words
+      let drawn = 0, steps = 0;                   // 12 frames a second, the screen drawn for each and no more
+      for (let k = 0; k < 600; k += 16) { t += 16; Z.sim_frame(t); steps++; drawn += Z.sim_drew(); }
+      check('between its frames the screen is left alone', drawn >= 5 && drawn <= 12, `${drawn} of ${steps}`);
+      r3(1100);                                   // 6.2 s: two lines of words
       const words = white(100, 132);
       check('with its subtitles, when they come', quiet < 20 && words > 60, `${quiet} then ${words}`);
       p3(BTN.PLAY); const at = fw().sec; r3(2000);

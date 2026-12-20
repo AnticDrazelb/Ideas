@@ -268,9 +268,10 @@ ORBIT plays films: real films, at the iPod's 176×132, with their sound.
    in Safari on your Mac.
 2. Drop a film on it: an MP4, M4V or MOV, the kinds Safari plays. Drop its
    subtitles too if you have them (`.srt` or `.vtt`). Pick the picture size
-   and **Convert**. It works on your Mac alone (nothing's uploaded or
-   installed) and takes about a third of the film's length; keep the tab in
-   front while it does.
+   and frames a second (12, 15, or 24 as at the cinema) and **Convert**. It
+   works on your Mac alone (nothing's uploaded or installed) and takes about
+   a third of the film's length (half at 24); keep the tab in front while it
+   does.
 3. You get two files, `Name.orbf` (the picture) and `Name.m4a` (the sound,
    copied from the film exactly). Put both in the iPod's **Movies** folder.
    The installer makes it, with an empty `database.ignore` file in it that
@@ -285,8 +286,11 @@ The hold switch locks the buttons but the film plays on. While a film's open
 its sound plays in the music's place; when it closes the music is back where
 it was, ready to carry on.
 
-A film takes about 130 MB an hour for the picture at Standard (80 at Smaller,
-200 at Sharper) and 50 to 100 MB an hour for the sound. Films bought from
+A film takes about 130 MB an hour for the picture at Standard and 12 frames a
+second (80 at Smaller, 200 at Sharper; about 1.2 times that at 15 and 1.6
+times at 24, the page shows it) and 50 to 100 MB an hour for the sound. While
+a film plays ORBIT looks every 10 ms, so each frame's shown on time, and draws
+the screen only when it's changed. Films bought from
 Apple are protected and can't be converted. On Rockbox 3.15 a film plays
 from the start and can't skip (3.15 stops an `.m4a` asked to jump).
 

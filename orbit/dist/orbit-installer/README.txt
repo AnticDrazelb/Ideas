@@ -69,5 +69,6 @@ By hand: the plugin API version is the 16-bit number at bytes 6-7 of any
 Films
 -----
 Open film.html (in this folder) in Safari on your Mac and drop a film on it
-(MP4, M4V or MOV). It makes two files, Name.orbf and Name.m4a, on your Mac;
-put both in the iPod's Movies folder and they're under Movies in ORBIT.
+(MP4, M4V or MOV); pick 12, 15 or 24 frames a second. It makes two files,
+Name.orbf and Name.m4a, on your Mac; put both in the iPod's Movies folder
+and they're under Movies in ORBIT.

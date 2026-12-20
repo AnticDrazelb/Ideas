@@ -5369,14 +5369,14 @@ enum plugin_status plugin_start(const void *parameter)
             if (tn != last_toast) { last_toast = tn; TRACE("toast %s", tm_); }
         }
 #endif
-        if (rb->is_backlight_on(true)) {
+        if (orbit_drew() && rb->is_backlight_on(true)) {
             if (!fb_is_lcd) rb->lcd_bitmap((const fb_data *)fb, 0, 0, LCD_WIDTH, LCD_HEIGHT);
             rb->lcd_update();
         }
 
         if (!active || now - active_at > HZ / 5) art_work();
 
-        next += active ? 3 : (rb->is_backlight_on(true) ? 8 : 50);
+        next += film_on ? 1 : active ? 3 : (rb->is_backlight_on(true) ? 8 : 50);   /* a film: every 10 ms, each frame on time */
         now = *rb->current_tick;
         if (next > now) rb->sleep(next - now);
         else { next = now; rb->yield(); }

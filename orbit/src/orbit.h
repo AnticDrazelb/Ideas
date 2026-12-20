@@ -16,6 +16,7 @@ void     orbit_button(int btn, int down);
 void     orbit_set_clock(int h, int m);
 void     orbit_set_battery(int pct, int charging);
 void     orbit_frame(uint32_t now_ms);       /* update + render into fb */
+int      orbit_drew(void);                   /* whether that changed fb (0: a film between its frames) */
 uint32_t orbit_now(void);
 void     orbit_art_ready(int album);         /* a cover finished loading: re-derive colours */
 void     orbit_hint(const char *msg);        /* a toast from the platform */

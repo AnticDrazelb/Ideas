@@ -198,8 +198,10 @@ measured on hardware.
     Albums, and albums of any length
   - lyrics: timed (`.lrc`, the line being sung lit and followed) or plain
   - films: ORBIT's own film format (`src/movie.h`: 4×4 blocks of one, two or
-    four colours, keyframes every 2 s, subtitles), decoded in step with the
-    film's sound, which Rockbox plays; pause, skip, rewind and fast-forward
+    four colours, keyframes every 2 s, subtitles; 12, 15 or 24 frames a
+    second, a worst-case frame about 5 ms on the iPod), decoded in step with
+    the film's sound, which Rockbox plays, every 10 ms, the screen drawn only
+    when it's changed; pause, skip, rewind and fast-forward
     with the picture moving, subtitles, and your place kept. `film.html`
     converts films on a Mac in the browser (`tools/film.js`: the encoder, and
     the film's AAC sound copied out into an `.m4a` untouched)

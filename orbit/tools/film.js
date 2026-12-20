@@ -29,7 +29,7 @@ const BITS = [2, 18, 50, 98];              /* each kind of block, with its 2 bit
 class Encoder {
     /* bytesPerSec: what the picture may take, on average */
     constructor(w, h, fps, bytesPerSec, key) {
-        this.w = w; this.h = h; this.key = key || fps * 2;
+        this.w = w; this.h = h; this.key = key || Math.min(fps * 2, 32);   /* a keyframe every 2 s, or 32 frames */
         this.bw = w >> 2; this.nb = this.bw * (h >> 2);
         this.prev = new Uint16Array(w * h);    /* the picture as the iPod has it */
         this.target = bytesPerSec / fps;

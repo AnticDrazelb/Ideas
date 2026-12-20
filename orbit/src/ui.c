@@ -109,6 +109,7 @@ static struct {
     char toast_msg[40];
     int toast_icon, toast_n;
     uint32_t toast_t, letter_t, hold_t;
+    int drew;                        /* the last frame changed fb */
     char letter[2];
 } S;
 
@@ -2253,7 +2254,8 @@ static void scrub_end(int commit)
  * again, or a pause, goes there). MENU stops, keeping your place for next
  * time. Any of them brings up the film's name and where it's got to. */
 static struct {
-    int on, i, paused, scrub, scrub_moved, seeking, hold_btn, acc, lost;
+    int on, i, paused, scrub, scrub_moved, seeking, hold_btn, acc, lost, drawn, was_over;
+    uint32_t sub_h;
     uint32_t len, ms, scrub_ms, scrub_t, ui_t, vol_t, hold_t0, seek_ms, save_t, pend, pend_t;
 } F;
 
@@ -2425,15 +2427,25 @@ static void film_frame(int dt)
     if (S.now - F.save_t > 30000) { F.save_t = S.now; plat_movie_save(F.i, F.ms); }
     int moving = F.seeking || (F.scrub && F.scrub_moved);
     uint32_t show = F.seeking ? F.seek_ms : F.scrub && F.scrub_moved ? F.scrub_ms : F.ms;
-    mv_show(mv_frame_at(show));
+    int changed = mv_show(mv_frame_at(show));
+
+    /* ORBIT runs every 10 ms through a film, so each frame's shown on time;
+     * the screen's drawn only when there's something new on it */
+    int ui = F.paused || F.scrub || F.seeking || S.now - F.ui_t < 3000;
+    const char *sub = moving ? 0 : mv_sub(show);
+    uint32_t sh = 0;
+    for (const char *q = sub; q && *q; q++) sh = sh * 31 + (unsigned char)*q;
+    int over = ui || S.now - F.vol_t < 1500 || UNQ8(S.toast.x) > 0 || (S.letter[0] && S.now - S.letter_t < 800)
+            || (S.hold && (S.now - S.hold_t < 1500 || S.now - S.btn_t < 1500));
+    if (F.drawn && !changed && !over && !F.was_over && sh == F.sub_h) { S.drew = 0; return; }
+    F.drawn = 1; F.was_over = over; F.sub_h = sh;
 
     /* the picture */
     int w = mv_w(), h = mv_h(), x = (LCD_W - w) / 2, y = (LCD_H - h) / 2;
     fill(0, 0, LCD_W, LCD_H, 0);
     image(mv_pixels(), w, h, x, y, 0, 256);
     /* what it is and where it's got to */
-    int ui = F.paused || F.scrub || F.seeking || S.now - F.ui_t < 3000;
-    if (!moving) { const char *sub = mv_sub(show); if (sub) film_subtitle(sub, y + h, ui); }
+    if (sub) film_subtitle(sub, y + h, ui);
     if (ui) {
         vgrad(0, 0, LCD_W, 26, 0, 0, 0);
         blend(0, 0, LCD_W, 22, 0, 150);
@@ -2719,8 +2731,11 @@ static void sort_titles(void)
     }
 }
 
+int orbit_drew(void) { return S.drew; }
+
 void orbit_frame(uint32_t now)
 {
+    S.drew = 1;
     int dt = S.last ? (int)(now - S.last) : 16;
     dt = CLAMP(dt, 0, 100);
     S.last = S.now = now;
@@ -2822,7 +2837,7 @@ void orbit_frame(uint32_t now)
     gfx_reset();
     if (F.on) {
         film_frame(dt);
-        if (F.on) { draw_overlays(); return; }
+        if (F.on) { if (S.drew) draw_overlays(); return; }
     }
     int npp = UNQ8(S.np.x);
     ensure_backdrop(npp > 0);

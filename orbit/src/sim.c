@@ -605,6 +605,7 @@ static uint16_t film_mem[(MV_MAX_W * MV_MAX_H * 2 + 20 * 1024) / 2];
 EXPORT(sim_film_buf) uint8_t *sim_film_buf(void) { return film_data; }
 EXPORT(sim_film_set) void sim_film_set(uint32_t n) { film_len = n <= sizeof film_data ? n : 0; }
 EXPORT(sim_film_saved) uint32_t sim_film_saved(void) { return f_saved; }
+EXPORT(sim_drew) int sim_drew(void) { return orbit_drew(); }
 int plat_movies(void) { return film_len ? 1 : 0; }
 const char *plat_movie_name(int i) { (void)i; return "Mandelbrot Dive"; }
 int plat_movie_open(int i) { return film_len && i == 0 ? 0 : -1; }

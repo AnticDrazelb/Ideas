@@ -301,7 +301,7 @@ def make_films(root):
                     "-f", "lavfi", "-i", "sine=frequency=500:sample_rate=44100", "-t", "60",
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k", src], check=True)
     subprocess.run(["node", os.path.join(tools, "mkfilm.js"), src, os.path.join(d, "Test Pattern.orbf"),
-                    "--sound", os.path.join(d, "Test Pattern.m4a"), "--rate", "16000"], check=True)
+                    "--sound", os.path.join(d, "Test Pattern.m4a"), "--rate", "24000", "--fps", "24"], check=True)
     os.remove(src)
     open(os.path.join(d, "database.ignore"), "w").close()
     return ["Test Pattern"]

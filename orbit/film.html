@@ -58,14 +58,15 @@
         <div class="meta" id="meta"></div>
         <label for="quality">Picture</label>
         <select id="quality">
-          <option value="18000">Smaller: about 80 MB an hour</option>
-          <option value="30000" selected>Standard: about 130 MB an hour</option>
-          <option value="48000">Sharper: about 200 MB an hour</option>
+          <option value="18000">Smaller</option>
+          <option value="30000" selected>Standard</option>
+          <option value="48000">Sharper</option>
         </select>
         <label for="fps">Frames a second</label>
         <select id="fps">
-          <option value="12" selected>12: smooth enough, and smaller</option>
+          <option value="12" selected>12: smooth enough, and smallest</option>
           <option value="15">15: smoother</option>
+          <option value="24">24: as at the cinema</option>
         </select>
         <div style="margin-top:16px"><button id="go">Convert</button> <button class="ghost hidden" id="stop">Stop</button></div>
       </div>
@@ -116,7 +117,7 @@ const BITS = [2, 18, 50, 98];              /* each kind of block, with its 2 bit
 class Encoder {
     /* bytesPerSec: what the picture may take, on average */
     constructor(w, h, fps, bytesPerSec, key) {
-        this.w = w; this.h = h; this.key = key || fps * 2;
+        this.w = w; this.h = h; this.key = key || Math.min(fps * 2, 32);   /* a keyframe every 2 s, or 32 frames */
         this.bw = w >> 2; this.nb = this.bw * (h >> 2);
         this.prev = new Uint16Array(w * h);    /* the picture as the iPod has it */
         this.target = bytesPerSec / fps;
@@ -432,6 +433,19 @@ const drop = $('drop'), pick = $('pick'), vid = $('vid'), lcd = $('lcd'), lx = l
 let film = null, subs = [], busy = false, stopped = false;
 
 drop.onclick = () => pick.click();
+
+/* the picture's bytes a second: the choice is for 12 frames a second, and
+ * more frames need more (but not in proportion: neighbours are alike) */
+const rateFor = (q, fps) => Math.round(q * Math.pow(fps / 12, 0.7));
+const sizes = () => {
+  const fps = +$('fps').value;
+  for (const o of $('quality').options) {
+    const mbh = Math.round(rateFor(+o.value, fps) * 3600 * 1.25 / 1048576 / 10) * 10;
+    o.textContent = o.textContent.replace(/:.*/, '') + `: about ${mbh} MB an hour`;
+  }
+};
+$('fps').onchange = sizes;
+sizes();
 drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
 drop.ondragleave = () => drop.classList.remove('over');
 drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); take([...e.dataTransfer.files]); };
@@ -528,7 +542,7 @@ async function convert() {
   const soundBlob = new Blob(parts, { type: 'audio/mp4' });
 
   /* then the picture, as the film plays (muted, faster than real time) */
-  const fps = +$('fps').value, rate = +$('quality').value;
+  const fps = +$('fps').value, rate = rateFor(+$('quality').value, fps);
   const { w, h } = F.frameSize(vid.videoWidth, vid.videoHeight);
   const enc = new F.Encoder(w, h, fps, rate), out = new F.Writer(w, h, fps, enc.key);
   const total = Math.floor(vid.duration * fps);
@@ -544,7 +558,7 @@ async function convert() {
   vid.onseeked = null;
   const useRVFC = 'requestVideoFrameCallback' in vid;
   if (useRVFC) {
-    vid.playbackRate = 3;
+    vid.playbackRate = fps > 15 ? 2 : 3;     /* Safari hands over at most ~60 frames a second */
     await new Promise((ok, no) => {
       const tick = (now, md) => {
         if (stopped) { vid.pause(); no(new Error('Stopped.')); return; }
