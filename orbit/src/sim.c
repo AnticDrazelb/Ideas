@@ -450,6 +450,66 @@ static int eq_preset, speaker = SPK_OFF;
 int plat_eq(int preset) { if (preset >= 0) eq_preset = preset; return eq_preset; }
 int plat_eq_live(void) { return 1; }
 int plat_speaker(int mode) { if (mode >= 0 && mode <= SPK_ALWAYS) speaker = mode; return speaker; }
+static int strcmp_(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return (unsigned char)*a - (unsigned char)*b; }
+static int crossfade, soundcheck;
+int plat_crossfade(int on) { if (on >= 0) crossfade = on; return crossfade; }
+int plat_crossfade_live(void) { return 1; }
+int plat_soundcheck(int on) { if (on >= 0) soundcheck = on; return soundcheck; }
+
+/* words for a couple of songs: one timed (LRC), one plain */
+const char *plat_lyrics(int track)
+{
+    const char *t = lib_track(track);
+    if (!strcmp_(t, "Neon Rain"))
+        return "[ti:Neon Rain]\n[ar:Night Driver]\n"
+               "[00:01.00]Neon rain on the windscreen\n[00:06.50]every light a little louder than it's been\n"
+               "[00:12.00]\n[00:14.00]Keep the engine humming low\n[00:19.00]there's a city where the night roads go\n"
+               "[00:25.00]Neon rain, neon rain\n[00:30.00]wash the whole day out again\n";
+    if (!strcmp_(t, "Dashboard Glow"))
+        return "Green light on the dashboard\r\nall the way to the coast\r\n\r\n"
+               "Radio low and the windows down, and the long road home is the part I love the most\r\n";
+    return 0;
+}
+
+/* ---------------------------------------------------------------- genres and composers */
+
+static const char *genres[] = { "Electronic", "Indie", "Jazz", "Pop", "Rock", "Ambient", "Soul" };
+static const char *cat_of(int kind, int c)          /* a catalogue album's; 0: none */
+{
+    if (kind == CAT_GENRE) return c % 9 == 4 ? 0 : genres[c * 5 % 7];
+    return albums[c].artist % 3 == 2 ? 0 : artists[albums[c].artist];
+}
+static const char *cat_names[2][32];
+static int ncat[2], cat_songs_buf[MAXT];
+static void cats_build(int kind)
+{
+    int n = 0, unknown = 0;
+    for (int al = 0; al < nalb; al++) {
+        const char *nm = cat_of(kind, alb_cat[al]);
+        if (!nm) { unknown = 1; continue; }
+        int k = 0;
+        while (k < n && name_cmp(cat_names[kind][k], nm) < 0) k++;
+        if (k < n && !name_cmp(cat_names[kind][k], nm)) continue;
+        for (int j = n++; j > k; j--) cat_names[kind][j] = cat_names[kind][j - 1];
+        cat_names[kind][k] = nm;
+    }
+    if (unknown) cat_names[kind][n++] = kind ? "Unknown Composer" : "Unknown Genre";
+    ncat[kind] = n;
+}
+int lib_cats(int kind) { cats_build(kind & 1); return ncat[kind & 1]; }
+const char *lib_cat(int kind, int i) { kind &= 1; cats_build(kind); return i >= 0 && i < ncat[kind] ? cat_names[kind][i] : ""; }
+const int *lib_cat_songs(int kind, int i, int *n)
+{
+    const char *want = lib_cat(kind, i);
+    int unknown = i == ncat[kind & 1] - 1 && !strcmp_(want, kind ? "Unknown Composer" : "Unknown Genre");
+    *n = 0;
+    for (int al = 0; al < nalb; al++) {
+        const char *nm = cat_of(kind, alb_cat[al]);
+        if (unknown ? nm != 0 : !nm || strcmp_(nm, want)) continue;
+        *n += lib_album_tracks(al, cat_songs_buf + *n, MAXT - *n);
+    }
+    return cat_songs_buf;
+}
 
 /* ---------------------------------------------------------------- exports */
 
@@ -525,6 +585,8 @@ EXPORT(sim_autostart) int sim_autostart(void) { return autostart; }
 EXPORT(sim_prefs) uint32_t sim_prefs(void) { return prefs; }
 EXPORT(sim_eq) int sim_eq(void) { return eq_preset; }
 EXPORT(sim_speaker) int sim_speaker(void) { return speaker; }
+EXPORT(sim_crossfade) int sim_crossfade(void) { return crossfade; }
+EXPORT(sim_soundcheck) int sim_soundcheck(void) { return soundcheck; }
 EXPORT(sim_playlists) int sim_playlists(void) { return npl; }
 EXPORT(sim_playlist_size) int sim_playlist_size(int p) { return lib_playlist_size(p); }
 EXPORT(sim_upnext) int sim_upnext(void) { return player_upnext_count(); }

@@ -32,5 +32,8 @@ extern const font_t f_icons;
 #define I_PLUS       21
 #define I_BACKSPACE  22
 #define I_STAR       23
+#define I_SEARCH     24
+#define I_GENRE      25
+#define I_COMPOSER   26
 
 #endif

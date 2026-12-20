@@ -29,4 +29,9 @@ int      plat_eq_live(void);                 /* 1: a change is heard at once; 0:
 enum { SPK_OFF, SPK_AUTO, SPK_ALWAYS };      /* music on the clicker: never, without headphones, always */
 int      plat_speaker(int mode);             /* set, or -1 to ask; returns the mode, or -1 where there's
                                                 no clicker to play it on */
+int      plat_crossfade(int on);             /* songs fade into each other: 1/0 to set, -1 to ask;
+                                                returns whether they do, or -1 where it can't */
+int      plat_crossfade_live(void);           /* 1: a change is heard at once; 0: from the next start */
+int      plat_soundcheck(int on);            /* every song at one volume (iTunes' Sound Check), likewise */
+const char *plat_lyrics(int track);          /* the song's words (UTF-8, plain or LRC-timed), or 0 */
 #endif

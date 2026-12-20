@@ -102,7 +102,7 @@ const BTN = { MENU: 1, PLAY: 2, PREV: 4, NEXT: 8, SELECT: 16, HOLD: 32 };
   press(BTN.NEXT); run(500);
   check('which opens Now Playing', where().np === 1, JSON.stringify(where()));
   press(BTN.MENU); run(500);
-  X.sim_wheel_step(4 * 5); run(500);
+  X.sim_wheel_step(4 * 8); run(500);
   check('Shuffle All is on the home screen', where().label === 'Shuffle All', JSON.stringify(where()));
   press(BTN.NEXT); run(300);
   check('and opens Now Playing at once', where().np === 1, JSON.stringify(where()));
@@ -480,6 +480,62 @@ const BTN = { MENU: 1, PLAY: 2, PREV: 4, NEXT: 8, SELECT: 16, HOLD: 32 };
     const starts = rows.filter((r, i) => i && r !== rows[i - 1]).every(r => r === 0 || ini(all[r]) !== ini(all[r - 1]));
     const letters = [...new Set(rows.map(r => ini(all[r])))];
     check('a fast spin through Songs: a letter a detent', starts && letters.length >= 4 && rows[rows.length - 1] > 20, `${letters.join('')}, rows ${rows.filter((r, i) => !i || r !== rows[i - 1]).join(',')}`);
+
+    // genres and composers
+    const rowsOf = () => { const out = []; for (let i = 0; i < 300; i++) { const l = w3().label; if (out.length && l === out[out.length - 1]) break; out.push(l); step1(); } return out; };
+    home(); go('Genres'); p3(BTN.NEXT); r3(600);
+    const gen = rowsOf();
+    check('Genres: by name, the unknown last', w3().view === 'Genres' && gen.length >= 4 && gen[gen.length - 1] === 'Unknown Genre' &&
+          gen.slice(0, -1).every((g, i, a) => !i || a[i - 1] < g), gen.join(','));
+    go(gen[0], -4); p3(BTN.NEXT); r3(600);
+    const gsongs = rowsOf();
+    check('a genre lists its songs', w3().view === gen[0] && gsongs.length >= 8, `${json()} ${gsongs.length}`);
+    hold(); opts = []; for (let i = 0; i < 8; i++) { opts.push(w3().label); Z.sim_wheel_step(4); r3(200); }
+    check('a genre\'s options shuffle and queue it, never delete it', opts.includes('Play Next') && !opts.includes('Delete Playlist…'), opts.join(','));
+    p3(BTN.MENU); r3(500);
+    home(); go('Composers'); p3(BTN.NEXT); r3(600);
+    const comp = rowsOf();
+    check('Composers: by name', w3().view === 'Composers' && comp.includes('Mara Okafor') && comp[comp.length - 1] === 'Unknown Composer', comp.join(','));
+
+    // search
+    home(); go('Search'); p3(BTN.NEXT); r3(600);
+    check('Search opens the typing wheel', w3().view === 'Search' && w3().row === 1, json());
+    type('R'); type('A');
+    const typed = w3().label;
+    Z.sim_wheel_step(-4 * 40); r3(500); p3(BTN.NEXT); r3(800);
+    const found = rowsOf();
+    check('it finds the word starts: Neon Rain, not Parallel Park', found.includes('Neon Rain') && !found.includes('Parallel Park') &&
+          found.every(l => /(^|[^a-z0-9])ra/i.test(l)), `${typed}: ${found.join(',')}`);
+    go('Neon Rain', -4); p3(BTN.NEXT); r3(800);
+    check('a song found plays, in its album', w3().np === 1 && s3(Z.sim_title()) === 'Neon Rain' && Z.sim_pos() === 2, `${s3(Z.sim_title())} ${Z.sim_pos()}`);
+
+    // lyrics: timed ones follow the song
+    hold(); go('Lyrics');
+    check('a song with words has Lyrics in its options', w3().label === 'Lyrics', json());
+    p3(BTN.NEXT); r3(600);
+    check('Lyrics opens on the line being sung', w3().view === 'Lyrics' && w3().label === 'Neon rain on the', json());
+    Z.sim_seek(15000); r3(600);
+    check('and follows the song', w3().label === 'Keep the engine', json());
+    p3(BTN.MENU); r3(600);
+    check('MENU goes back to Now Playing', w3().np === 1, json());
+    p3(BTN.MENU); r3(500);
+
+    // shuffle albums
+    home(); go('Shuffle Albums'); p3(BTN.NEXT); r3(800);
+    check('Shuffle Albums plays every album, whole', w3().np === 1 && Z.sim_queue() === Z.sim_tracks() && Z.sim_pos() === 0, `${Z.sim_queue()} of ${Z.sim_tracks()}`);
+    p3(BTN.MENU); r3(500);
+
+    // the sound, and Appearance
+    home(); go('Settings'); p3(BTN.NEXT); r3(600);
+    go('Crossfade'); p3(BTN.NEXT); r3(300);
+    check('Crossfade turns on', Z.sim_crossfade() === 1, `${Z.sim_crossfade()}`);
+    go('Sound Check'); p3(BTN.NEXT); r3(300);
+    check('Sound Check turns on', Z.sim_soundcheck() === 1, `${Z.sim_soundcheck()}`);
+    go('Appearance'); p3(BTN.NEXT); r3(500);
+    const lum = () => { const p = fbAt(3, 120); return (p >> 11) + (p >> 5 & 63) / 2 + (p & 31); };
+    check('Appearance: Light, kept', (Z.sim_prefs() & 64) && lum() > 80, `${Z.sim_prefs()} ${lum()}`);
+    p3(BTN.NEXT); r3(500);
+    check('and back to Dark', !(Z.sim_prefs() & 64) && lum() < 20, `${Z.sim_prefs()} ${lum()}`);
   }
 
   console.log(failed ? `${failed} failed` : 'all passed');

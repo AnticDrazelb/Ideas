@@ -24,7 +24,7 @@
 #define SEEK_HOLD 450           /* ms ⏮/⏭ must be held in Now Playing to seek */
 #define PLAY_HOLD 500           /* ms ⏯ is held to bring up the options */
 #define MAXV    8
-#define MAXIDS  128
+#define MAXIDS  512             /* rows a view keeps ids for: an album's songs, search results */
 #ifndef ORBIT_MAX_TRACKS
 #define ORBIT_MAX_TRACKS 512
 #endif
@@ -32,37 +32,46 @@
 #define ORBIT_MAX_ALBUMS 256
 #endif
 
-#define BG      RGB(9, 9, 13)
-#define SURF    RGB(30, 30, 38)
+/* the lists come dark or light (Settings, Appearance); Now Playing and the
+ * lock screen are always dark, over the cover */
+static int light;
+#define BG      (light ? RGB(242, 242, 247) : RGB(9, 9, 13))
+#define SURF    (light ? RGB(224, 224, 232) : RGB(30, 30, 38))
+#define TXT     (light ? RGB(22, 22, 28) : RGB(240, 240, 245))
+#define TXT2    (light ? RGB(100, 100, 112) : RGB(150, 150, 162))
+#define TXT3    (light ? RGB(150, 150, 162) : RGB(96, 96, 108))
+#define DSURF   RGB(30, 30, 38)
+#define DTXT    RGB(240, 240, 245)
+#define DTXT2   RGB(150, 150, 162)
+#define DTXT3   RGB(96, 96, 108)
 #define WHITE   RGB(255, 255, 255)
-#define TXT     RGB(240, 240, 245)
-#define TXT2    RGB(150, 150, 162)
-#define TXT3    RGB(96, 96, 108)
 #define DEFAULT_ACCENT RGB(58, 122, 255)
 #define RED     RGB(255, 84, 84)
 
 /* the screens; from V_OPTIONS on they're sheets, brought up over the others */
 enum { V_HOME, V_ARTISTS, V_ALBUMS, V_TRACKS, V_SONGS, V_PLAYLISTS, V_PLAYLIST, V_SETTINGS,
-       V_ABOUT, V_EQ,
-       V_OPTIONS, V_SLEEP, V_RATE, V_CONFIRM, V_DUPES, V_ADDTO, V_NAME, V_UPNEXT };
+       V_ABOUT, V_EQ, V_CATS, V_RESULTS,
+       V_OPTIONS, V_SLEEP, V_RATE, V_CONFIRM, V_DUPES, V_ADDTO, V_NAME, V_UPNEXT, V_LYRICS };
 /* what the options act on */
 enum { T_NONE, T_SONG, T_ALBUM, T_ARTIST, T_PLAYLIST };
 /* the options, settings and sleep timer rows (kept in a view's ids) */
 enum { O_PLAY_NEXT, O_UP_NEXT, O_ADD_PL, O_SHUFFLE_PL, O_QUEUE, O_GO_ALBUM, O_GO_ARTIST,
-       O_PL_REMOVE, O_UQ_REMOVE, O_UQ_CLEAR, O_RENAME, O_DELETE, O_SLEEP, O_OFF, O_RATE };
-enum { S_SHUFFLE, S_REPEAT, S_EQ, S_SPEAKER, S_ACCENT, S_CLICKS, S_REDUCE, S_AUTOSTART, S_DUPES };
-#define MAXSET 10
+       O_PL_REMOVE, O_UQ_REMOVE, O_UQ_CLEAR, O_RENAME, O_DELETE, O_SLEEP, O_OFF, O_RATE, O_LYRICS };
+enum { S_SHUFFLE, S_REPEAT, S_CROSSFADE, S_SOUNDCHECK, S_EQ, S_SPEAKER, S_LIGHT, S_ACCENT, S_CLICKS, S_REDUCE,
+       S_AUTOSTART, S_DUPES };
+#define MAXSET 14
 /* the home screen's rows */
-enum { H_PLAYLISTS, H_ARTISTS, H_ALBUMS, H_SONGS, H_SHUFFLE, H_SETTINGS, H_ABOUT };
+enum { H_PLAYLISTS, H_ARTISTS, H_ALBUMS, H_SONGS, H_GENRES, H_COMPOSERS, H_SEARCH, H_SHUFFLE, H_SHUFFLE_AL,
+       H_SETTINGS, H_ABOUT };
 /* what a name is being typed for */
-enum { N_NEW, N_NEW_ADD, N_RENAME };
+enum { N_NEW, N_NEW_ADD, N_RENAME, N_SEARCH };
 
 typedef struct {
     int kind, arg, sel, n, acc, had_card;
     int tk, cnt, from_np;       /* options: what they're for; delete: how many; opened over Now Playing */
     int pl, pi, uq;             /* options: the playlist and place in it, or the place in Up Next, it's for */
     uint32_t key[2];            /* the artist or album shown, by name, to find again after a delete */
-    int ids[MAXIDS];
+    int16_t ids[MAXIDS];
     const char *title;
     uint32_t sel_t;
     spring_t scroll, pill, pillh, pos, knob[MAXSET];
@@ -90,7 +99,7 @@ static struct {
     int play_down, play_long;    /* ⏯: a tap plays and pauses, a hold brings up the options */
     uint32_t play_t0, click2_t;  /* the hold's second click, due then */
     int autostart;               /* ORBIT opens at power-on: 1, 0, or -1 where it can't */
-    int eq, speaker;             /* as the platform last said */
+    int eq, speaker, crossfade, soundcheck;   /* as the platform last said */
     char name[32];               /* a playlist's name, being typed */
     char name_hint[32];          /* ... and what it'll be if nothing is */
     int name_sel;                /* the name shown is selected: typing replaces it */
@@ -114,6 +123,14 @@ static int n_titles;
 static uint8_t picked[(ORBIT_MAX_TRACKS + 7) / 8];
 static int n_picked, n_dupe_songs;
 static int scratch[512];                    /* an album's or artist's songs, to queue */
+static int idtmp[MAXIDS];                   /* a view's ids, for the calls that take ints */
+static char query[32];                      /* what was searched for */
+/* a song's words, laid out in lines; timed lines have the ms they're sung at */
+#define LYR_MAX 320
+static char lyr_buf[4096];
+static const char *lyr_line[LYR_MAX];
+static int32_t lyr_ms[LYR_MAX], lyr_cur = -2;
+static int lyr_n, lyr_used, lyr_synced;
 
 /* ---------------------------------------------------------------- helpers */
 
@@ -200,13 +217,14 @@ static int32_t album_accent(int al)
 static const uint32_t presets[] = { 0, RGB(58, 122, 255), RGB(255, 74, 120), RGB(92, 196, 70), RGB(240, 150, 40), RGB(140, 96, 255) };
 static const char *preset_names[] = { "Dynamic", "Ocean", "Rose", "Lime", "Amber", "Violet" };
 static const char *repeat_names[] = { "Off", "All", "One" };
-static const char *setting_names[] = { "Shuffle", "Repeat", "EQ", "Gramophone mode", "Accent", "Wheel clicks",
-                                       "Reduce motion", "Open at power-on", "Remove duplicates" };
+static const char *setting_names[] = { "Shuffle", "Repeat", "Crossfade", "Sound Check", "EQ", "Gramophone mode",
+                                       "Appearance", "Accent", "Wheel clicks", "Reduce motion", "Open at power-on",
+                                       "Remove duplicates" };
 static const char *speaker_names[] = { "Off", "Auto", "On" };
 static const char *opt_names[] = { "Play Next", "Add to Up Next", "Add to Playlist…", "Shuffle",
                                    "Up Next", "Go to Album", "Go to Artist", "Remove from Playlist",
                                    "Remove from Up Next", "Clear Up Next", "Rename…", "Delete Song…",
-                                   "Sleep Timer", "Switch Off", "Rate Song…" };
+                                   "Sleep Timer", "Switch Off", "Rate Song…", "Lyrics" };
 
 static void toast(int ic, const char *msg)
 {
@@ -224,11 +242,15 @@ static const struct { const char *label; int icon; uint32_t tile; } home_items[]
     { "Artists", I_ARTIST, RGB(255, 78, 102) },
     { "Albums", I_ALBUM, RGB(255, 146, 38) },
     { "Songs", I_SONG, RGB(46, 196, 104) },
+    { "Genres", I_GENRE, RGB(0, 168, 176) },
+    { "Composers", I_COMPOSER, RGB(196, 120, 64) },
+    { "Search", I_SEARCH, RGB(232, 176, 0) },
     { "Shuffle All", I_SHUFFLE, RGB(102, 90, 238) },
+    { "Shuffle Albums", I_SHUFFLE, RGB(168, 84, 228) },
     { "Settings", I_SETTINGS, RGB(120, 124, 138) },
     { "About", I_INFO, RGB(38, 138, 255) },
 };
-#define HOME_N 7
+#define HOME_N 11
 #define CARD_H 44
 
 static int has_card(const view_t *v) { return v->kind == V_HOME && v->had_card; }
@@ -239,14 +261,15 @@ static int header_h(const view_t *v)
     case V_OPTIONS: return v->tk != T_NONE ? 48 : 28;
     case V_CONFIRM: return 64;
     case V_EQ:      return 56;
-    case V_SLEEP: case V_RATE: case V_DUPES: case V_PLAYLIST: case V_UPNEXT: return 42;
+    case V_SLEEP: case V_RATE: case V_DUPES: case V_PLAYLIST: case V_UPNEXT: case V_RESULTS: case V_LYRICS: return 42;
     }
     return 28;
 }
 static int row_h(const view_t *v)
 {
     switch (v->kind) {
-    case V_SONGS: case V_DUPES: case V_PLAYLISTS: case V_PLAYLIST: case V_UPNEXT: return 28;
+    case V_SONGS: case V_DUPES: case V_PLAYLISTS: case V_PLAYLIST: case V_UPNEXT: case V_RESULTS: return 28;
+    case V_LYRICS: return 15;
     }
     return 22;
 }
@@ -267,6 +290,11 @@ static int setting_on(int code);
 static void retarget(view_t *v)
 {
     if (v->kind == V_ALBUMS || v->kind == V_NAME) { set(&v->pos, v->sel << 8); return; }
+    if (v->kind == V_LYRICS) {                      /* the line at the wheel, in the middle */
+        int vis = LCD_H - SB_H, t = row_top(v, v->sel) + row_h(v) / 2 - vis / 2;
+        set(&v->scroll, Q8(CLAMP(t, 0, MAX(0, total_h(v) - vis))));
+        return;
+    }
     if (v->kind == V_SETTINGS)
         for (int i = 0; i < v->n; i++) set(&v->knob[i], setting_on(v->ids[i]) ? Q8(256) : 0);
     /* a pinned header (the EQ's curve) stays put over the rows */
@@ -311,6 +339,8 @@ static int setting_on(int code)
     case S_CLICKS:    return S.click_sound;
     case S_REDUCE:    return S.reduce;
     case S_AUTOSTART: return S.autostart > 0;
+    case S_CROSSFADE: return S.crossfade > 0;
+    case S_SOUNDCHECK: return S.soundcheck > 0;
     }
     return 0;
 }
@@ -346,10 +376,37 @@ static int opt_pl = -1, opt_pi, opt_uq = -1;   /* ... a song in a playlist, or i
 /* Playlists by handle: ORBIT's smart ones are -1..-SMART_N, the library's
  * 0 up; in the Playlists list, New Playlist, then the smart ones, then the
  * rest */
-static const char *pl_name(int h) { return h < 0 ? smart_name(-1 - h) : lib_playlist(h); }
+/* A genre's or composer's songs are shown the same way, as handles from
+ * -1000 down. */
+#define CAT_H(kind, i) (-1000 - ((i) * 2 + (kind)))
+static int is_cat(int h) { return h <= -1000; }
+static int is_smart(int h) { return h < 0 && h > -1000; }
+static int cat_kind(int h) { return (-1000 - h) & 1; }
+static int cat_i(int h) { return (-1000 - h) >> 1; }
+static const char *pl_name(int h)
+{
+    return is_cat(h) ? lib_cat(cat_kind(h), cat_i(h)) : h < 0 ? smart_name(-1 - h) : lib_playlist(h);
+}
 static int pl_own(int h) { return h >= 0 && lib_playlist_own(h); }
-static const int *pl_songs(int h, int *n) { return h < 0 ? smart_songs(-1 - h, n) : lib_playlist_songs(h, n); }
-static int pl_size(int h) { int n = 0; if (h < 0) smart_songs(-1 - h, &n); else n = lib_playlist_size(h); return n; }
+static const int *pl_songs(int h, int *n)
+{
+    if (is_cat(h)) return lib_cat_songs(cat_kind(h), cat_i(h), n);
+    return h < 0 ? smart_songs(-1 - h, n) : lib_playlist_songs(h, n);
+}
+static int pl_size(int h) { int n = 0; if (h < 0) pl_songs(h, &n); else n = lib_playlist_size(h); return n; }
+static const char *pl_tag(int h) { return is_cat(h) ? "c" : pl_own(h) ? "1" : "0"; }
+static uint32_t pl_tile(int h)
+{
+    if (is_cat(h)) return cat_kind(h) ? RGB(196, 120, 64) : RGB(0, 168, 176);
+    return h < 0 ? RGB(150, 90, 240) : pl_own(h) ? RGB(236, 64, 170) : RGB(70, 128, 236);
+}
+static int pl_icon(int h) { return is_cat(h) ? (cat_kind(h) ? I_COMPOSER : I_GENRE) : h < 0 ? I_STAR : I_PLAYLIST; }
+static char *pl_what(char *d, int h)
+{
+    if (is_cat(h)) return cat(d, cat_kind(h) ? " · composer" : " · genre");
+    if (h < 0) return cat(d, " · smart");
+    return pl_own(h) ? d : cat(d, " · from iTunes");
+}
 static int pl_at(int row) { return row <= SMART_N ? -row : row - 1 - SMART_N; }
 static int pl_row(int h) { return h < 0 ? -h : h + 1 + SMART_N; }
 
@@ -365,6 +422,7 @@ static void fill_options(view_t *v)
     if (tk == T_PLAYLIST) v->ids[n++] = O_SHUFFLE_PL;
     if (tk != T_NONE && v->uq < 0) { v->ids[n++] = O_PLAY_NEXT; v->ids[n++] = O_UP_NEXT; }
     if (tk != T_NONE && tk != T_PLAYLIST) v->ids[n++] = O_ADD_PL;
+    if (tk == T_SONG && plat_lyrics(t)) v->ids[n++] = O_LYRICS;
     if (tk == T_SONG && lib_track_stars(t) >= 0) v->ids[n++] = O_RATE;
     if (tk == T_SONG && !(opt_pk == V_TRACKS && opt_pa == al)) v->ids[n++] = O_GO_ALBUM;
     if (al >= 0 && !(opt_pk == V_ALBUMS && opt_pa >= 0 && opt_pa == lib_album_artist(al))) v->ids[n++] = O_GO_ARTIST;
@@ -398,6 +456,118 @@ static int name_taken(const char *name)
     return 0;
 }
 
+static int put_ids(view_t *v, int n)
+{
+    for (int i = 0; i < n; i++) v->ids[i] = (int16_t)idtmp[i];
+    return n;
+}
+static const int *get_ids(const view_t *v)
+{
+    for (int i = 0; i < v->n; i++) idtmp[i] = v->ids[i];
+    return idtmp;
+}
+
+static int up(int c) { return c >= 'a' && c <= 'z' ? c - 32 : c; }
+static int alnum(int c) { c = up(c); return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c >= 0x80; }
+/* q at the start of a word of s, in any case: "ra" finds Neon Rain */
+static int word_match(const char *s, const char *q)
+{
+    if (!s || !*q) return 0;
+    for (const unsigned char *w = (const unsigned char *)s; *w; w++) {
+        if (w != (const unsigned char *)s && alnum(w[-1])) continue;
+        const unsigned char *a = w, *b = (const unsigned char *)q;
+        while (*b && *a && up(*a) == up(*b)) a++, b++;
+        if (!*b) return 1;
+    }
+    return 0;
+}
+/* how many things a search finds, while it's typed */
+static int search_count(const char *q)
+{
+    static char last[32];
+    static int cnt;
+    if (same_name(last, q) && last[0]) return cnt;
+    int i = 0;
+    for (; q[i] && i < 31; i++) last[i] = q[i];
+    last[i] = 0;
+    cnt = 0;
+    for (int a = 0; a < lib_artists(); a++) cnt += word_match(lib_artist(a), q);
+    for (int al = 0; al < lib_albums(); al++) cnt += word_match(lib_album(al), q);
+    for (int t = 0; t < n_titles; t++) cnt += word_match(lib_track(all_by_title[t]), q);
+    return cnt;
+}
+
+static void lyr_add(const char *p, int len, int32_t ms)
+{
+    if (lyr_n >= LYR_MAX || lyr_used + len + 1 > (int)sizeof lyr_buf) return;
+    char *d = lyr_buf + lyr_used;
+    for (int i = 0; i < len; i++) d[i] = p[i];
+    d[len] = 0;
+    lyr_line[lyr_n] = d; lyr_ms[lyr_n++] = ms; lyr_used += len + 1;
+}
+
+/* a line of words, wrapped to the screen: its lines share its time */
+static void lyr_wrap(const char *p, const char *end, int32_t ms)
+{
+    char tmp[128];
+    while (p < end && *p == ' ') p++;
+    while (p < end) {
+        const char *last = 0, *q = p;               /* p..last fits */
+        for (;;) {
+            const char *w = q;
+            while (w < end && *w != ' ') w++;       /* through the next word */
+            int len = (int)(w - p);
+            if (len >= (int)sizeof tmp) { if (!last) last = p + sizeof tmp - 1; break; }
+            for (int i = 0; i < len; i++) tmp[i] = p[i];
+            tmp[len] = 0;
+            if (last && text_w(&f_body, tmp) > LCD_W - 24) break;
+            last = w;
+            q = w;
+            while (q < end && *q == ' ') q++;
+            if (q >= end) break;
+        }
+        lyr_add(p, (int)(last - p), ms);
+        p = last;
+        while (p < end && *p == ' ') p++;
+    }
+}
+
+/* The words as they come: plain, or LRC, each line after its time,
+ * [mm:ss.xx]. Tags such as [ar:...] are left out. */
+static void lyrics_layout(const char *s)
+{
+    int blank = 1;
+    lyr_n = lyr_used = lyr_synced = 0; lyr_cur = -2;
+    while (s && *s && lyr_n < LYR_MAX) {
+        const char *p = s, *e = s;
+        while (*e && *e != '\n') e++;
+        s = *e ? e + 1 : e;
+        while (e > p && (e[-1] == '\r' || e[-1] == ' ' || e[-1] == '\t')) e--;
+        int32_t ms = -1;
+        int tag = 0;
+        while (p < e && *p == '[') {
+            const char *q = p + 1;
+            int m = 0, sec = 0, fr = 0, k = 0, digits = 0;
+            while (q < e && *q >= '0' && *q <= '9') { m = m * 10 + *q++ - '0'; digits = 1; }
+            if (!digits || q >= e || *q != ':') { tag = 1; break; }
+            q++;
+            while (q < e && *q >= '0' && *q <= '9') sec = sec * 10 + *q++ - '0';
+            if (q < e && (*q == '.' || *q == ':')) for (q++; q < e && *q >= '0' && *q <= '9'; q++) if (k < 3) { fr = fr * 10 + *q - '0'; k++; }
+            while (k < 3) { fr *= 10; k++; }
+            if (ms < 0) ms = (m * 60 + sec) * 1000 + fr;
+            while (q < e && *q != ']') q++;
+            p = q < e ? q + 1 : e;
+        }
+        if (tag) continue;
+        if (ms >= 0) lyr_synced = 1;
+        while (p < e && (*p == ' ' || *p == '\t')) p++;
+        if (p == e) { if (!blank) lyr_add("", 0, ms); blank = 1; continue; }
+        blank = 0;
+        lyr_wrap(p, e, ms);
+    }
+    while (lyr_n && !lyr_line[lyr_n - 1][0]) lyr_n--;
+}
+
 static void fill_view(view_t *v)
 {
     static const int sleep_min[] = { 0, 15, 30, 45, 60, 90, 120 };
@@ -408,12 +578,24 @@ static void fill_view(view_t *v)
     case V_ALBUMS:
         if (arg < 0) { v->n = lib_albums(); v->title = "Albums"; }
         else {
-            v->n = lib_artist_albums(arg, v->ids, MAXIDS); v->title = lib_artist(arg);
+            v->n = put_ids(v, lib_artist_albums(arg, idtmp, MAXIDS)); v->title = lib_artist(arg);
             v->key[0] = name_key(lib_artist(arg), 0);
         }
         break;
+    case V_CATS:     v->n = lib_cats(arg); v->title = arg ? "Composers" : "Genres"; break;
+    case V_RESULTS: {
+        for (int a = 0; a < lib_artists() && n < MAXIDS; a++) if (word_match(lib_artist(a), query)) v->ids[n++] = (int16_t)a;
+        v->cnt = n;
+        for (int al = 0; al < lib_albums() && n < MAXIDS; al++) if (word_match(lib_album(al), query)) v->ids[n++] = (int16_t)al;
+        v->pi = n - v->cnt;
+        for (int i = 0; i < n_titles && n < MAXIDS; i++)
+            if (word_match(lib_track(all_by_title[i]), query)) v->ids[n++] = (int16_t)all_by_title[i];
+        v->n = n; v->title = "Search";
+        break;
+    }
+    case V_LYRICS:   lyrics_layout(plat_lyrics(arg)); v->n = lyr_n; v->cnt = lyr_synced; v->title = "Lyrics"; break;
     case V_TRACKS:
-        v->n = lib_album_tracks(arg, v->ids, MAXIDS); v->title = lib_album(arg);
+        v->n = put_ids(v, lib_album_tracks(arg, idtmp, MAXIDS)); v->title = lib_album(arg);
         v->key[0] = name_key(lib_album(arg), lib_artist(lib_album_artist(arg)));
         break;
     case V_SONGS:    v->n = n_titles; v->title = "Songs"; break;
@@ -421,36 +603,39 @@ static void fill_view(view_t *v)
         for (int k = 0; k < SMART_N; k++) smart_snap(k);
         v->n = 1 + SMART_N + lib_playlists(); v->title = "Playlists"; break;
     case V_PLAYLIST: {
-        if (arg < 0) smart_snap(-1 - arg);
+        if (is_smart(arg)) smart_snap(-1 - arg);
         const int *ids = pl_songs(arg, &n);
         uint32_t ms = 0;
         for (int i = 0; i < n; i++) ms += lib_track_ms(ids[i]);
         v->n = n; v->cnt = (int)((ms + 30000) / 60000);
         v->title = pl_name(arg);
-        v->key[0] = name_key(v->title, pl_own(arg) ? "1" : "0");
+        v->key[0] = name_key(v->title, pl_tag(arg));
         break;
     }
     case V_ADDTO:
         v->ids[n++] = -1;                           /* New Playlist */
-        for (int p = 0; p < lib_playlists() && n < MAXIDS; p++) if (pl_own(p)) v->ids[n++] = p;
+        for (int p = 0; p < lib_playlists() && n < MAXIDS; p++) if (pl_own(p)) v->ids[n++] = (int16_t)p;
         v->n = n; v->title = "Add to Playlist";
         break;
     case V_UPNEXT:   v->cnt = player_upnext_count(); v->n = MAX(0, v->cnt); v->title = "Up Next"; break;
     case V_EQ:       S.eq = plat_eq(-1); v->n = 1 + EQ_PRESETS; v->title = "EQ"; break;
     case V_NAME:     v->n = RING_N; if (!v->title) v->title = "New Playlist"; break;
     case V_SETTINGS:
-        v->ids[n++] = S_SHUFFLE; v->ids[n++] = S_REPEAT; v->ids[n++] = S_EQ;
+        v->ids[n++] = S_SHUFFLE; v->ids[n++] = S_REPEAT;
+        if (S.crossfade >= 0) v->ids[n++] = S_CROSSFADE;
+        if (S.soundcheck >= 0) v->ids[n++] = S_SOUNDCHECK;
+        v->ids[n++] = S_EQ;
         if (S.speaker >= 0) v->ids[n++] = S_SPEAKER;
-        v->ids[n++] = S_ACCENT; v->ids[n++] = S_CLICKS; v->ids[n++] = S_REDUCE;
+        v->ids[n++] = S_LIGHT; v->ids[n++] = S_ACCENT; v->ids[n++] = S_CLICKS; v->ids[n++] = S_REDUCE;
         if (S.autostart >= 0) v->ids[n++] = S_AUTOSTART;
         v->ids[n++] = S_DUPES;
         v->n = n; v->title = "Settings";
         break;
     case V_ABOUT:    v->n = 8; v->title = "About"; break;
     case V_OPTIONS:  fill_options(v); break;
-    case V_RATE:     for (; n < 6; n++) v->ids[n] = 5 - n;
+    case V_RATE:     for (; n < 6; n++) v->ids[n] = (int16_t)(5 - n);
                      v->n = n; v->title = "Rate Song"; break;
-    case V_SLEEP:    for (; n < 7; n++) v->ids[n] = sleep_min[n];
+    case V_SLEEP:    for (; n < 7; n++) v->ids[n] = (int16_t)sleep_min[n];
                      v->n = n; v->title = "Sleep Timer"; break;
     case V_CONFIRM:  v->n = 2; v->title = "Delete"; break;
     case V_DUPES:    v->n = 1 + n_picked; v->title = "Duplicates"; break;
@@ -519,7 +704,7 @@ static void close_np(void)
 static void back(void)
 {
     finish_pop();
-    int reopen = top()->kind == V_OPTIONS && top()->from_np;
+    int reopen = (top()->kind == V_OPTIONS || top()->kind == V_LYRICS) && top()->from_np;
     pop();
     if (reopen) open_np();
 }
@@ -580,6 +765,12 @@ static void open_options(void)
         case V_ARTISTS: opt_tk = T_ARTIST; arg = v->sel; break;
         case V_ALBUMS:  opt_tk = T_ALBUM; arg = album_at(v, v->sel); break;
         case V_TRACKS:  opt_tk = T_SONG; arg = v->ids[v->sel]; break;
+        case V_CATS:    opt_tk = T_PLAYLIST; arg = CAT_H(v->arg, v->sel); break;
+        case V_LYRICS:  opt_tk = T_SONG; arg = v->arg; break;
+        case V_RESULTS:
+            opt_tk = v->sel < v->cnt ? T_ARTIST : v->sel < v->cnt + v->pi ? T_ALBUM : T_SONG;
+            arg = v->ids[v->sel];
+            break;
         case V_SONGS:   opt_tk = T_SONG; arg = all_by_title[v->sel]; break;
         case V_PLAYLISTS: if (v->sel > 0) { opt_tk = T_PLAYLIST; arg = pl_at(v->sel); } break;
         case V_PLAYLIST: opt_tk = T_SONG; arg = pl_song(v, v->sel); opt_pl = v->arg; opt_pi = v->sel; break;
@@ -603,8 +794,8 @@ static const int *songs_of(int tk, int arg, int *n)
     if (tk == T_SONG) { scratch[0] = arg; *n = 1; }
     else if (tk == T_ALBUM) *n = lib_album_tracks(arg, scratch, 512);
     else if (tk == T_ARTIST) {
-        int als[MAXIDS], na = lib_artist_albums(arg, als, MAXIDS);
-        for (int i = 0; i < na && *n < 512; i++) *n += lib_album_tracks(als[i], scratch + *n, 512 - *n);
+        int na = lib_artist_albums(arg, idtmp, MAXIDS);
+        for (int i = 0; i < na && *n < 512; i++) *n += lib_album_tracks(idtmp[i], scratch + *n, 512 - *n);
     }
     return scratch;
 }
@@ -642,7 +833,12 @@ static void relink(void)
         } else if (v->kind == V_PLAYLIST && v->arg >= 0) {
             ok = 0;
             for (int p = 0; p < lib_playlists() && !ok; p++)
-                if (name_key(pl_name(p), pl_own(p) ? "1" : "0") == v->key[0]) { v->arg = p; ok = 1; }
+                if (name_key(pl_name(p), pl_tag(p)) == v->key[0]) { v->arg = p; ok = 1; }
+        } else if (v->kind == V_PLAYLIST && is_cat(v->arg)) {
+            int k = cat_kind(v->arg);
+            ok = 0;
+            for (int c = 0; c < lib_cats(k) && !ok; c++)
+                if (name_key(lib_cat(k, c), "c") == v->key[0]) { v->arg = CAT_H(k, c); ok = 1; }
         }
         if (!ok) { depth = MAX(1, i); break; }
         int sel = v->sel;
@@ -725,6 +921,20 @@ static void settings_activate(view_t *v)
     switch (code) {
     case S_SHUFFLE: player_set_shuffle(!player_shuffle()); break;
     case S_REPEAT:  player_set_repeat((player_repeat() + 1) % 3); break;
+    case S_CROSSFADE: {
+        int want = S.crossfade <= 0, got = plat_crossfade(want);
+        if (got >= 0) S.crossfade = got;
+        toast(I_VOLUME, got != want ? "Couldn't change that" : want && !plat_crossfade_live() ? "Heard from the next start"
+                       : want ? "Songs fade into each other" : "Crossfade off");
+        break;
+    }
+    case S_SOUNDCHECK: {
+        int want = S.soundcheck <= 0, got = plat_soundcheck(want);
+        if (got >= 0) S.soundcheck = got;
+        toast(I_VOLUME, got != want ? "Couldn't change that" : want ? "Songs play at one volume" : "Sound Check off");
+        break;
+    }
+    case S_LIGHT:   light = !light; plat_save_prefs(orbit_prefs()); break;
     case S_EQ:
         push(V_EQ, 0);
         select_row(top(), MAX(0, S.eq));
@@ -759,6 +969,14 @@ static void settings_activate(view_t *v)
 static void name_start(int purpose, int tk, int arg)
 {
     S.name[0] = 0;
+    if (purpose == N_SEARCH) {
+        cat(S.name_hint, "Artists, albums, songs");
+        S.name_sel = 0;
+        push(V_NAME, -1);
+        top()->cnt = N_SEARCH; top()->title = "Search";
+        select_row(top(), 1);
+        return;
+    }
     if (purpose == N_RENAME) catn(S.name, pl_name(arg));
     S.name_sel = purpose == N_RENAME;
     S.name[sizeof S.name - 1] = 0;
@@ -788,6 +1006,7 @@ static void added_to(int p, int got, int n)
     toast(I_PLAYLIST, m);
 }
 
+static void lyrics_follow(view_t *v, int now);
 static void opt_activate(view_t *v)
 {
     int tk = v->tk, arg = v->arg;
@@ -874,6 +1093,14 @@ static void opt_activate(view_t *v)
         return;
     case O_SLEEP: push(V_SLEEP, 0); return;
     case O_RATE:  push(V_RATE, arg); select_row(top(), 5 - lib_track_stars(arg)); return;
+    case O_LYRICS: {
+        int np = v->from_np;
+        drop_sheets();
+        push(V_LYRICS, arg);
+        top()->from_np = np;
+        lyrics_follow(top(), 1);
+        return;
+    }
     case O_OFF:   plat_power_off(); return;
     }
 }
@@ -893,6 +1120,14 @@ static void name_done(view_t *v)
 {
     char nm[32];
     int n = 0, purpose = v->cnt, tk = v->tk, arg = v->arg, id;
+    if (purpose == N_SEARCH) {
+        if (!S.name[0]) return;
+        for (; S.name[n] && n < (int)sizeof query - 1; n++) query[n] = S.name[n];
+        query[n] = 0;
+        drop_sheets();
+        push(V_RESULTS, 0);
+        return;
+    }
     const char *src = S.name[0] ? S.name : S.name_hint;
     while (*src == ' ') src++;
     for (; *src && n < (int)sizeof nm - 1; src++) nm[n++] = *src;
@@ -957,6 +1192,45 @@ static void do_delete_playlist(int p)
     if (ok) toast(I_CHECK, m);
 }
 
+/* every album, in a random order, each from its first song */
+static void shuffle_albums(void)
+{
+    static int order[ORBIT_MAX_ALBUMS];
+    static uint32_t seed;
+    int na = MIN(lib_albums(), ORBIT_MAX_ALBUMS), n = 0;
+    if (!na) return;
+    seed = seed * 1664525u + 1013904223u + S.now;
+    for (int i = 0; i < na; i++) order[i] = i;
+    for (int i = na - 1; i > 0; i--) {
+        seed = seed * 1664525u + 1013904223u;
+        int j = (int)((seed >> 8) % (uint32_t)(i + 1)), t = order[i]; order[i] = order[j]; order[j] = t;
+    }
+    for (int i = 0; i < na && n < 512; i++) n += lib_album_tracks(order[i], scratch + n, 512 - n);
+    if (!n) return;
+    player_set_shuffle(0);
+    player_play(scratch, n, 0);
+    toast(I_SHUFFLE, "Shuffling albums");
+    open_np();
+}
+
+/* timed words follow the song: the line being sung, in the middle, unless
+ * the wheel has just moved */
+static void lyrics_follow(view_t *v, int now)
+{
+    if (!lyr_synced || player_track() != v->arg) { lyr_cur = -2; return; }
+    uint32_t el = player_elapsed() + 250;
+    int32_t cur = -1; int at = -1;
+    for (int i = 0; i < lyr_n; i++)
+        if (lyr_ms[i] >= 0 && (uint32_t)lyr_ms[i] <= el && lyr_ms[i] > cur) { cur = lyr_ms[i]; at = i; }
+    if (cur == lyr_cur && !now) return;
+    lyr_cur = cur;
+    if (at >= 0 && (now || S.now - v->sel_t > 3500)) {
+        while (at > 0 && lyr_ms[at - 1] == cur) at--;
+        v->sel = at;
+        if (now) { select_row(v, at); v->sel_t = S.now - 10000; }
+    }
+}
+
 static void activate(view_t *v)
 {
     if (!v->n) return;
@@ -973,6 +1247,10 @@ static void activate(view_t *v)
         case H_ARTISTS:   push(V_ARTISTS, 0); break;
         case H_ALBUMS:    push(V_ALBUMS, -1); break;
         case H_SONGS:     push(V_SONGS, 0); break;
+        case H_GENRES:    push(V_CATS, CAT_GENRE); break;
+        case H_COMPOSERS: push(V_CATS, CAT_COMPOSER); break;
+        case H_SEARCH:    name_start(N_SEARCH, T_NONE, -1); break;
+        case H_SHUFFLE_AL: shuffle_albums(); break;
         case H_SHUFFLE: {
             if (!n_titles) return;
             char m[40]; char *d = cat(m, "Shuffling "); d = num(d, n_titles); cat(d, " songs");
@@ -988,7 +1266,24 @@ static void activate(view_t *v)
     }
     case V_ARTISTS:  push(V_ALBUMS, v->sel); return;
     case V_ALBUMS:   push(V_TRACKS, album_at(v, v->sel)); return;
-    case V_TRACKS:   player_play(v->ids, v->n, v->sel); open_np(); return;
+    case V_TRACKS:   player_play(get_ids(v), v->n, v->sel); open_np(); return;
+    case V_CATS:     push(V_PLAYLIST, CAT_H(v->arg, v->sel)); return;
+    case V_RESULTS: {
+        int id = v->ids[v->sel];
+        if (v->sel < v->cnt) push(V_ALBUMS, id);
+        else if (v->sel < v->cnt + v->pi) push(V_TRACKS, id);
+        else {
+            int n = lib_album_tracks(lib_track_album(id), scratch, 512), at = 0;
+            for (int i = 0; i < n; i++) if (scratch[i] == id) at = i;
+            if (!n) { scratch[0] = id; n = 1; }
+            player_play(scratch, n, at);
+            open_np();
+        }
+        return;
+    }
+    case V_LYRICS:                                  /* a timed line: the song from there */
+        if (lyr_synced && lyr_ms[v->sel] >= 0 && player_track() == v->arg) { player_seek((uint32_t)lyr_ms[v->sel]); S.clicked = 1; }
+        return;
     case V_SONGS:    play_all(v->sel); open_np(); return;
     case V_PLAYLISTS:
         if (v->sel == 0) name_start(N_NEW, T_NONE, -1);
@@ -1054,6 +1349,7 @@ static void activate(view_t *v)
 static const char *row_name(view_t *v, int i)
 {
     if (v->kind == V_SONGS) return lib_track(all_by_title[i]);
+    if (v->kind == V_CATS) return lib_cat(v->arg, i);
     if (v->kind == V_ARTISTS) return lib_artist(i);
     if (v->kind == V_PLAYLISTS && i > 0) return pl_name(pl_at(i));
     return 0;
@@ -1091,7 +1387,7 @@ static void list_wheel(view_t *v, int steps)
     int mult = 256;
     if (v->n > 24 && S.vel > 150) mult = MIN(256 * 8, 256 + (S.vel - 150) * 3);
     /* faster still, in a long list by name: a detent a letter */
-    int by_letter = (v->kind == V_SONGS || v->kind == V_ARTISTS) && v->n > 40 && S.vel >= 280;   /* ~3 turns a second */
+    int by_letter = (v->kind == V_SONGS || v->kind == V_ARTISTS || v->kind == V_CATS) && v->n > 40 && S.vel >= 280;   /* ~3 turns a second */
     v->acc += steps * (by_letter ? 256 : mult);
     int unit = DETENT * 256, moved = 0;
     while (v->acc >= unit) {
@@ -1154,7 +1450,7 @@ static void status_bar(const char *t1, int a1, const char *t2, int a2)
 static void now_card(int x, int y, int w, int h)
 {
     int al = player_album();
-    rrect(x, y, w, h, 10, mix(SURF, S.accent, 56), 256);
+    rrect(x, y, w, h, 10, mix(DSURF, S.accent, 56), 256);
     int as = h - 10;
     art_draw(al, x + 5, y + 5, as, 6, 256);
     int tx = x + as + 12, tw = w - (tx - x) - 22;
@@ -1170,7 +1466,7 @@ static void now_card(int x, int y, int w, int h)
 static void toggle_switch(int xr, int y, int on256, uint32_t on_col)
 {
     int x = xr - 26;
-    rrect(x, y, 26, 14, 7, mix(RGB(58, 58, 66), on_col, on256), 256);
+    rrect(x, y, 26, 14, 7, mix(light ? RGB(200, 200, 210) : RGB(58, 58, 66), on_col, on256), 256);
     int kx = x + 2 + (on256 * 12 >> 8);
     rrect(kx - 1, y + 2, 12, 12, 6, 0, 60);
     rrect(kx, y + 2, 10, 10, 5, WHITE, 256);
@@ -1188,7 +1484,7 @@ static const char *opt_label(const view_t *v, int code)
 static void draw_row(view_t *v, int i, int y, int h, int t)
 {
     int sel = i == v->sel;
-    uint32_t c1 = TXT, c2 = mix(TXT2, RGB(232, 232, 240), t), c3 = mix(TXT3, RGB(220, 220, 230), t);
+    uint32_t c1 = mix(TXT, WHITE, t), c2 = mix(TXT2, RGB(232, 232, 240), t), c3 = mix(TXT3, RGB(220, 220, 230), t);
     char buf[2 * NAMEMAX + 16];
     switch (v->kind) {
     case V_HOME: {
@@ -1201,10 +1497,10 @@ static void draw_row(view_t *v, int i, int y, int h, int t)
         rrect(10, y + 3, 16, 16, 5, home_items[k].tile, 256);
         icon(home_items[k].icon, 12, y + 5, WHITE, 256);
         text(&f_body, 34, y + 15, home_items[k].label, c1, 256);
-        if (k != H_SHUFFLE) icon(I_CHEVRON, LCD_W - 18, y + 7, c3, 256);
-        if (k <= H_SONGS) {
+        if (k != H_SHUFFLE && k != H_SHUFFLE_AL) icon(I_CHEVRON, LCD_W - 18, y + 7, c3, 256);
+        if (k <= H_COMPOSERS) {
             num(buf, k == H_PLAYLISTS ? lib_playlists() + SMART_N : k == H_ARTISTS ? lib_artists()
-                   : k == H_ALBUMS ? lib_albums() : lib_tracks());
+                   : k == H_ALBUMS ? lib_albums() : k == H_SONGS ? lib_tracks() : lib_cats(k == H_COMPOSERS));
             text_right(&f_small, LCD_W - 24, y + 15, buf, c3, 256);
         }
         return;
@@ -1214,6 +1510,40 @@ static void draw_row(view_t *v, int i, int y, int h, int t)
         else text_fit(&f_body, 14, y + 15, lib_artist(i), 136, c1, 256);
         icon(I_CHEVRON, LCD_W - 18, y + 7, c3, 256);
         return;
+    case V_CATS:
+        if (sel) marquee(&f_body, 14, y + 15, 136, lib_cat(v->arg, i), c1, 256, v->sel_t);
+        else text_fit(&f_body, 14, y + 15, lib_cat(v->arg, i), 136, c1, 256);
+        icon(I_CHEVRON, LCD_W - 18, y + 7, c3, 256);
+        return;
+    case V_LYRICS: {
+        int on = !lyr_synced || (lyr_ms[i] >= 0 && lyr_ms[i] == lyr_cur);
+        text_fit(&f_body, 12, y + 12, lyr_line[i], LCD_W - 24, on ? TXT : TXT3, 256);
+        return;
+    }
+    case V_RESULTS: {
+        int id = v->ids[i], kind = i < v->cnt ? T_ARTIST : i < v->cnt + v->pi ? T_ALBUM : T_SONG;
+        const char *title;
+        if (kind == T_ALBUM) {
+            art_draw(id, 7, y + 4, 20, 4, 256);
+            title = lib_album(id);
+            catn(cat(buf, "Album · "), lib_artist(lib_album_artist(id)));
+        } else {
+            rrect(9, y + 6, 16, 16, 5, kind == T_ARTIST ? RGB(255, 78, 102) : RGB(46, 196, 104), 256);
+            icon(kind == T_ARTIST ? I_ARTIST : I_SONG, 11, y + 8, WHITE, 256);
+            if (kind == T_ARTIST) { title = lib_artist(id); cat(buf, "Artist"); }
+            else {
+                int al = lib_track_album(id);
+                title = lib_track(id);
+                char *d = catn(buf, lib_artist(lib_album_artist(al))); d = cat(d, " · "); catn(d, lib_album(al));
+            }
+        }
+        int tw = kind == T_SONG ? LCD_W - 44 : LCD_W - 56;
+        if (sel) marquee(&f_body, 33, y + 13, tw, title, c1, 256, v->sel_t);
+        else text_fit(&f_body, 33, y + 13, title, tw, c1, 256);
+        text_fit(&f_small, 33, y + 24, buf, tw, c2, 256);
+        if (kind != T_SONG) icon(I_CHEVRON, LCD_W - 18, y + 10, c3, 256);
+        return;
+    }
     case V_TRACKS: {
         int tr_id = v->ids[i];
         if (tr_id == player_track()) eq_bars(10, y + 5, t > 128 ? WHITE : S.accent, 256);
@@ -1247,12 +1577,13 @@ static void draw_row(view_t *v, int i, int y, int h, int t)
             return;
         }
         int p = pl_at(i), own = pl_own(p), cnt = pl_size(p);
-        rrect(10, y + 6, 16, 16, 5, p < 0 ? RGB(150, 90, 240) : own ? RGB(236, 64, 170) : RGB(70, 128, 236), 256);
+        rrect(10, y + 6, 16, 16, 5, pl_tile(p), 256);
         if (p < 0) icon(I_STAR, 13, y + 9, WHITE, 256); else icon(I_PLAYLIST, 12, y + 8, WHITE, 256);
         if (sel) marquee(&f_body, 34, y + 13, 118, pl_name(p), c1, 256, v->sel_t);
         else text_fit(&f_body, 34, y + 13, pl_name(p), 118, c1, 256);
+        (void)own;
         char *d = num(buf, cnt); d = cat(d, cnt == 1 ? " song" : " songs");
-        if (p < 0) cat(d, " · smart"); else if (!own) cat(d, " · from iTunes");
+        pl_what(d, p);
         text_fit(&f_small, 34, y + 24, buf, 118, c2, 256);
         icon(I_CHEVRON, LCD_W - 18, y + 10, c3, 256);
         return;
@@ -1281,8 +1612,9 @@ static void draw_row(view_t *v, int i, int y, int h, int t)
             icon(I_CHEVRON, LCD_W - 18, y + 7, c3, 256);
         } else if (code == S_SPEAKER) {
             text_right(&f_small, LCD_W - 12, y + 15, speaker_names[CLAMP(S.speaker, 0, 2)], c2, 256);
-        } else if (code == S_REPEAT || code == S_ACCENT) {
-            const char *val = code == S_REPEAT ? repeat_names[player_repeat()] : preset_names[S.accent_mode];
+        } else if (code == S_REPEAT || code == S_ACCENT || code == S_LIGHT) {
+            const char *val = code == S_REPEAT ? repeat_names[player_repeat()] : code == S_LIGHT ? (light ? "Light" : "Dark")
+                            : preset_names[S.accent_mode];
             int w = text_right(&f_small, LCD_W - 12, y + 15, val, c2, 256);
             if (code == S_ACCENT) rrect(LCD_W - 12 - w - 12, y + 7, 8, 8, 4, S.accent_mode ? presets[S.accent_mode] : S.accent, 256);
             if (code == S_ACCENT && t > 128) rrect(LCD_W - 12 - w - 12, y + 7, 8, 8, 4, WHITE, 70);
@@ -1309,7 +1641,7 @@ static void draw_row(view_t *v, int i, int y, int h, int t)
             if (c >= 0) { num(buf, c); text_right(&f_small, LCD_W - 24, y + 15, buf, c2, 256); }
         }
         if (code == O_GO_ALBUM || code == O_GO_ARTIST || code == O_SLEEP || code == O_DELETE ||
-            code == O_ADD_PL || code == O_QUEUE || code == O_RENAME || code == O_RATE)
+            code == O_ADD_PL || code == O_QUEUE || code == O_RENAME || code == O_RATE || code == O_LYRICS)
             icon(I_CHEVRON, LCD_W - 18, y + 7, c3, 256);
         return;
     }
@@ -1353,7 +1685,7 @@ static void draw_row(view_t *v, int i, int y, int h, int t)
     }
     case V_ABOUT: {
         static const char *labels[] = { "Version", "Device", "SoC", "CPU", "Display", "Songs", "Albums", "Typeface" };
-        static const char *vals[] = { "0.5", "iPod nano 2G", "Samsung S5L8701", "ARM940T · 192 MHz",
+        static const char *vals[] = { "0.6", "iPod nano 2G", "Samsung S5L8701", "ARM940T · 192 MHz",
                                       "176×132 · 147 dpi", 0, 0, "Inter" };
         text(&f_body, 14, y + 15, labels[i], c1, 256);
         const char *val = vals[i];
@@ -1371,13 +1703,13 @@ static void options_header(view_t *v, int y0)
     char buf[2 * NAMEMAX + 16];
     int t = v->arg, al = v->tk == T_SONG ? lib_track_album(t) : v->tk == T_ALBUM ? t : -1;
     if (v->tk == T_PLAYLIST) {
-        int own = pl_own(t), cnt = pl_size(t);
+        int cnt = pl_size(t);
         shadow(10, y0 + 6, 36, 36, 5, 150);
-        rrect(10, y0 + 6, 36, 36, 8, t < 0 ? RGB(150, 90, 240) : own ? RGB(236, 64, 170) : RGB(70, 128, 236), 256);
-        icon(t < 0 ? I_STAR : I_PLAYLIST, 22, y0 + 18, WHITE, 256);
+        rrect(10, y0 + 6, 36, 36, 8, pl_tile(t), 256);
+        icon(pl_icon(t), 22, y0 + 18, WHITE, 256);
         text_fit(&f_body, 54, y0 + 21, pl_name(t), LCD_W - 64, TXT, 256);
         char *d = num(buf, cnt); d = cat(d, cnt == 1 ? " song" : " songs");
-        if (t < 0) cat(d, " · smart"); else if (!own) cat(d, " · from iTunes");
+        pl_what(d, t);
         text_fit(&f_small, 54, y0 + 35, buf, LCD_W - 64, TXT2, 256);
         return;
     }
@@ -1388,7 +1720,7 @@ static void options_header(view_t *v, int y0)
     text_fit(&f_body, 54, y0 + 21, name, LCD_W - 64, TXT, 256);
     if (v->tk == T_SONG) { char *d = catn(buf, lib_artist(lib_album_artist(al))); d = cat(d, " · "); catn(d, lib_album(al)); }
     else if (v->tk == T_ALBUM) catn(buf, lib_artist(lib_album_artist(al)));
-    else { int als[MAXIDS], n = lib_artist_albums(t, als, MAXIDS); cat(num(buf, n), n == 1 ? " album" : " albums"); }
+    else { int n = lib_artist_albums(t, idtmp, MAXIDS); cat(num(buf, n), n == 1 ? " album" : " albums"); }
     text_fit(&f_small, 54, y0 + 35, buf, LCD_W - 64, TXT2, 256);
 }
 
@@ -1398,8 +1730,8 @@ static void eq_graph(int x0, int y0, int w, int h, int preset)
     rrect(x0, y0, w, h, 8, SURF, 256);
     int ph = h - 11;                                             /* the plot; the labels under it */
     int mid = y0 + 2 + ph / 2, gx = x0 + 8, gw = w - 16, half = ph / 2 - 3;
-    for (int k = -1; k <= 1; k += 2) blend(gx, mid + k * half / 2, gw, 1, WHITE, 14);   /* +-6 dB */
-    blend(gx, mid, gw, 1, WHITE, 46);                                                  /* 0 dB */
+    for (int k = -1; k <= 1; k += 2) blend(gx, mid + k * half / 2, gw, 1, TXT, 14);     /* +-6 dB */
+    blend(gx, mid, gw, 1, TXT, 46);                                                    /* 0 dB */
     const int8_t *c = preset > 0 ? eq_curve[preset - 1] : 0;
     uint32_t col = mix(S.accent, WHITE, 70);
     for (int x = 0; x < gw; x++) {
@@ -1431,7 +1763,7 @@ static void draw_header(view_t *v, int y0)
     case V_PLAYLIST:
         text_fit(&f_title, 12, y0 + 21, v->title, LCD_W - 24, TXT, 256);
         d = num(buf, v->n); d = cat(d, v->n == 1 ? " song, " : " songs, "); d = num(d, v->cnt); d = cat(d, " min");
-        if (v->arg < 0) cat(d, " · smart"); else if (!pl_own(v->arg)) cat(d, " · from iTunes");
+        pl_what(d, v->arg);
         text_fit(&f_small, 12, y0 + 34, buf, LCD_W - 24, TXT2, 256);
         return;
     case V_UPNEXT:
@@ -1445,9 +1777,16 @@ static void draw_header(view_t *v, int y0)
         if (v->tk != T_NONE) { options_header(v, y0); return; }
         text(&f_title, 12, y0 + 21, v->title, TXT, 256);
         return;
-    case V_RATE:
+    case V_RATE: case V_LYRICS:
         text(&f_title, 12, y0 + 21, v->title, TXT, 256);
         text_fit(&f_small, 12, y0 + 34, lib_track(v->arg), LCD_W - 24, TXT2, 256);
+        return;
+    case V_RESULTS:
+        text(&f_title, 12, y0 + 21, v->title, TXT, 256);
+        d = v->n ? cat(num(buf, v->n), v->n == 1 ? " match for \xe2\x80\x9c" : " matches for \xe2\x80\x9c")
+                 : cat(buf, "Nothing found for \xe2\x80\x9c");
+        cat(catn(d, query), "\xe2\x80\x9d");
+        text_fit(&f_small, 12, y0 + 34, buf, LCD_W - 24, TXT2, 256);
         return;
     case V_SLEEP: {
         int secs = plat_sleep(-1);
@@ -1492,7 +1831,7 @@ static void draw_header(view_t *v, int y0)
     text_fit(&f_small, 66, y0 + 33, buf, LCD_W - 76, TXT2, 256);
     uint32_t ms = 0;
     for (int i = 0; i < v->n; i++) ms += lib_track_ms(v->ids[i]);
-    d = num(buf, v->n); d = cat(d, " songs, "); d = num(d, (int)((ms + 30000) / 60000)); cat(d, " min");
+    d = num(buf, v->n); d = cat(d, v->n == 1 ? " song, " : " songs, "); d = num(d, (int)((ms + 30000) / 60000)); cat(d, " min");
     text_fit(&f_small, 66, y0 + 46, buf, LCD_W - 76, TXT3, 256);
 }
 
@@ -1511,14 +1850,15 @@ static void draw_list(view_t *v)
     if (v->kind != V_EQ) draw_header(v, y0);
     if (!v->n) {
         int y = MAX(70, y0 + header_h(v) + 30);
-        text_center(&f_body, LCD_W / 2, y, v->kind == V_UPNEXT ? "Nothing up next" : "Nothing here yet", 160, TXT3, 256);
+        text_center(&f_body, LCD_W / 2, y, v->kind == V_UPNEXT ? "Nothing up next" : v->kind == V_RESULTS ? "No matches"
+                    : v->kind == V_LYRICS ? "No words for this song" : "Nothing here yet", 160, TXT3, 256);
         if (v->kind == V_PLAYLIST && pl_own(v->arg))
             text_center(&f_small, LCD_W / 2, y + 16, "Hold play on a song to add it", 160, TXT3, 256);
         return;
     }
     int py = UNQ8(v->pill.x), ph = UNQ8(v->pillh.x);
     uint32_t pc = (v->kind == V_CONFIRM && v->sel == 1) || (v->kind == V_DUPES && v->sel == 0) ? RED : S.accent;
-    rrect(4, y0 + py, LCD_W - 8, ph, has_card(v) && ph > 30 ? 12 : 8, pc, 256);
+    if (v->kind != V_LYRICS) rrect(4, y0 + py, LCD_W - 8, ph, has_card(v) && ph > 30 ? 12 : 8, pc, 256);
     int rh = row_h(v), first = MAX(0, (sc - header_h(v)) / rh - 2), last = MIN(v->n - 1, first + LCD_H / rh + 4);
     for (int i = first; i <= last; i++) {
         int top = row_top(v, i), h = row_hh(v, i);
@@ -1582,6 +1922,11 @@ static void draw_name(view_t *v)
     fill(0, 0, LCD_W, LCD_H, BG);
     int y0 = SB_H;
     text(&f_title, 12, y0 + 21, v->title, TXT, 256);
+    if (v->cnt == N_SEARCH && S.name[0]) {
+        char buf[24]; int c = search_count(S.name);
+        if (c) cat(num(buf, c), " found"); else cat(buf, "None found");
+        text_right(&f_small, LCD_W - 12, y0 + 20, buf, TXT2, 256);
+    }
     rrect(8, y0 + 30, LCD_W - 16, 26, 8, SURF, 256);
     int empty = !S.name[0];
     const char *shown = empty ? S.name_hint : S.name;
@@ -1751,22 +2096,22 @@ static void draw_lock(void)
     int a = (int)(S.now - S.hold_t);
     a = a >= 250 ? 256 : 16 + a * 240 / 250;
     blend(0, 0, LCD_W, LCD_H, RGB(8, 8, 12), a);
-    icon(I_LOCK, LCD_W / 2 - 6, 7, TXT2, a);
+    icon(I_LOCK, LCD_W / 2 - 6, 7, DTXT2, a);
     char t[24], *d = num(t, S.clock_h);
     *d++ = ':'; if (S.clock_m < 10) *d++ = '0';
     num(d, S.clock_m);
     text(&f_huge, LCD_W / 2 - text_w(&f_huge, t) / 2, 60, t, WHITE, a);
     d = S.charging ? cat(t, "Charging · ") : t;
     cat(num(d, CLAMP(S.batt, 0, 100)), "%");
-    text_center(&f_small, LCD_W / 2, 76, t, LCD_W - 20, S.charging ? RGB(60, 210, 100) : S.batt <= 20 ? RGB(255, 70, 60) : TXT2, a);
+    text_center(&f_small, LCD_W / 2, 76, t, LCD_W - 20, S.charging ? RGB(60, 210, 100) : S.batt <= 20 ? RGB(255, 70, 60) : DTXT2, a);
     int st = player_state();
-    if (st == PS_NONE) { text_center(&f_small, LCD_W / 2, 116, "Slide Hold off to unlock", LCD_W - 20, TXT3, a); return; }
+    if (st == PS_NONE) { text_center(&f_small, LCD_W / 2, 116, "Slide Hold off to unlock", LCD_W - 20, DTXT3, a); return; }
     int al = player_album();
-    rrect(8, 88, LCD_W - 16, 38, 9, RGB(30, 30, 38), a * 220 >> 8);
+    rrect(8, 88, LCD_W - 16, 38, 9, DSURF, a * 220 >> 8);
     art_draw(al, 12, 92, 30, 5, a);
-    text_fit(&f_body, 50, 105, player_title(), LCD_W - 66, TXT, a);
-    text_fit(&f_small, 50, 119, al >= 0 ? lib_artist(lib_album_artist(al)) : "", LCD_W - 66, TXT2, a);
-    icon(st == PS_PLAYING ? I_PLAY_S : I_PAUSE_S, LCD_W - 19, 98, TXT2, a);
+    text_fit(&f_body, 50, 105, player_title(), LCD_W - 66, DTXT, a);
+    text_fit(&f_small, 50, 119, al >= 0 ? lib_artist(lib_album_artist(al)) : "", LCD_W - 66, DTXT2, a);
+    icon(st == PS_PLAYING ? I_PLAY_S : I_PAUSE_S, LCD_W - 19, 98, DTXT2, a);
 }
 
 /* ---------------------------------------------------------------- input */
@@ -1989,6 +2334,9 @@ const char *orbit_where(void)
     case V_HOME:     label = sel < v->had_card ? "Now Playing" : home_items[sel - v->had_card].label; break;
     case V_ALBUMS:   label = lib_album(album_at(v, sel)); break;
     case V_TRACKS:   label = lib_track(v->ids[sel]); break;
+    case V_LYRICS:   label = lyr_line[sel]; break;
+    case V_RESULTS:  label = sel < v->cnt ? lib_artist(v->ids[sel]) : sel < v->cnt + v->pi ? lib_album(v->ids[sel])
+                           : lib_track(v->ids[sel]); break;
     case V_SETTINGS: label = setting_names[v->ids[sel]]; break;
     case V_OPTIONS:  label = opt_label(v, v->ids[sel]); break;
     case V_PLAYLISTS: label = sel ? pl_name(pl_at(sel)) : "New Playlist…"; break;
@@ -2010,7 +2358,7 @@ const char *orbit_where(void)
 /* ORBIT's own settings, packed: bit 8 says they're there */
 uint32_t orbit_prefs(void)
 {
-    return 0x100u | (uint32_t)S.accent_mode | (uint32_t)S.click_sound << 4 | (uint32_t)S.reduce << 5;
+    return 0x100u | (uint32_t)S.accent_mode | (uint32_t)S.click_sound << 4 | (uint32_t)S.reduce << 5 | (uint32_t)light << 6;
 }
 
 void orbit_set_prefs(uint32_t p)
@@ -2019,6 +2367,7 @@ void orbit_set_prefs(uint32_t p)
     S.accent_mode = (int)(p & 7) % 6;
     S.click_sound = (int)(p >> 4 & 1);
     S.reduce = (int)(p >> 5 & 1);
+    light = (int)(p >> 6 & 1);
 }
 
 void orbit_art_ready(int al)
@@ -2044,6 +2393,8 @@ void orbit_init(void)
     S.autostart = plat_autostart(-1);
     S.eq = plat_eq(-1);
     S.speaker = plat_speaker(-1);
+    S.crossfade = plat_crossfade(-1);
+    S.soundcheck = plat_soundcheck(-1);
     spring_init(&S.np, 0, SPR_SHEET);
     spring_init(&S.volbar, 0, SPR_SNAPPY);
     spring_init(&S.scrubv, 0, SPR_PILL);
@@ -2123,6 +2474,8 @@ void orbit_frame(uint32_t now)
             S.seek_ms = (uint32_t)CLAMP(to, 0, MAX(0, len - 1000));
         }
     }
+
+    if (top()->kind == V_LYRICS && !popping) lyrics_follow(top(), 0);
 
     /* Up Next as it changes: a song ends, or one's added */
     if (top()->kind == V_UPNEXT && !popping && player_upnext_count() != top()->cnt) {

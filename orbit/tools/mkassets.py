@@ -175,6 +175,21 @@ def i_star(d, S, w, h):
         pts += [5.5 + r * math.cos(a), 5.6 - r * math.sin(a)]
     d.polygon(S(*pts), fill=255)
 
+def i_search(d, S, w, h):
+    lw = int(1.6 * SS)
+    d.ellipse(S(0.8, 0.8, 8.2, 8.2), outline=255, width=lw)
+    d.line(S(7.0, 7.0, 11.2, 11.2), fill=255, width=int(2.0 * SS))
+
+def i_genre(d, S, w, h):            # a guitar's body and neck
+    d.ellipse(S(0.6, 5.0, 7.4, 11.6), fill=255)
+    d.ellipse(S(1.6, 2.8, 6.0, 7.4), fill=255)
+    d.ellipse(S(3.0, 6.6, 5.4, 9.0), fill=0)
+    d.line(S(4.2, 7.8, 10.8, 1.2), fill=255, width=int(1.4 * SS))
+
+def i_composer(d, S, w, h):         # a quill
+    d.polygon(S(11.4, 0.6, 6.0, 3.0, 2.2, 8.4, 3.6, 9.8, 9.0, 6.0), fill=255)
+    d.line(S(3.0, 9.0, 0.8, 11.4), fill=255, width=int(1.3 * SS))
+
 ICONS = [  # name, w, h, painter   (codepoint = index + 1)
     ('I_ARTIST', 12, 12, i_artist), ('I_ALBUM', 12, 12, i_album),
     ('I_SONG', 12, 12, i_song), ('I_SHUFFLE', 12, 12, i_shuffle),
@@ -187,7 +202,8 @@ ICONS = [  # name, w, h, painter   (codepoint = index + 1)
     ('I_CHECK', 10, 9, i_check), ('I_BOLT', 5, 8, i_bolt),
     ('I_PLAYLIST', 12, 12, i_playlist), ('I_EQ', 12, 12, i_eq),
     ('I_PLUS', 12, 12, i_plus), ('I_BACKSPACE', 14, 10, i_backspace),
-    ('I_STAR', 11, 11, i_star),
+    ('I_STAR', 11, 11, i_star), ('I_SEARCH', 12, 12, i_search),
+    ('I_GENRE', 12, 12, i_genre), ('I_COMPOSER', 12, 12, i_composer),
 ]
 
 def raster_icons():

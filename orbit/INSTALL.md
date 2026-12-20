@@ -180,6 +180,7 @@ brings up the options.
 | **Play Next** | the song (or album, artist or playlist) plays straight after the one playing, ahead of anything else you queued |
 | **Add to Up Next** | it plays after everything you've queued, then the music carries on as it was. As on an iPhone |
 | **Add to Playlist…** | to one of your playlists, or a new one |
+| **Lyrics** | the song's words, when it has some (see *Lyrics* below) |
 | **Rate Song…** | one to five stars, or No Rating. It goes back to iTunes or Finder at the next sync (see *Plays and ratings* below) |
 | **Up Next** | what's coming: the songs you queued, then the rest of the album or playlist. Pick one to play it; hold ⏯ on one for **Remove from Up Next** or **Clear Up Next** |
 | **Go to Album / Go to Artist** | from a song or Now Playing |
@@ -218,6 +219,41 @@ Four **smart playlists** come first, kept up to date as you listen:
 Rated** (4 and 5 stars). They're worked out from what iTunes knows plus what
 you've played and rated on the iPod since.
 
+### Search, Genres and Composers
+
+**Search** on the home screen types on the same wheel as a playlist's name
+(it counts what it finds as you type); **Done** lists the artists, albums and
+songs with a word starting that way ("ra" finds *Neon Rain*, not *Parallel*).
+Pick an artist or album to open it, or a song to play its album from there.
+
+**Genres** and **Composers** list what Rockbox's database has, by name, with
+songs that have none at the end (**Unknown Genre**, **Unknown Composer**).
+Each opens on its songs, album by album; hold ⏯ on one to shuffle it or queue it.
+
+**Shuffle Albums** plays every album whole, in a random order (shuffle off).
+**Shuffle All** shuffles the songs. Albums of any length are listed in full.
+
+### Lyrics
+
+Hold ⏯ on a song, or in Now Playing, for **Lyrics** when the song has words:
+- from a `.lrc` file beside it, with the same name (`01 Song.mp3` →
+  `01 Song.lrc`). Their lines are timed: the line being sung is lit and kept in
+  the middle as the song plays (turn the wheel to read ahead; it follows again
+  after a few seconds), and pressing the centre button on a line plays from it;
+- or from the song's own tags: MP3 (ID3 unsynchronised lyrics, which iTunes
+  writes), AAC/M4A, FLAC and Ogg.
+
+MENU goes back to where you were (Now Playing, if you came from there).
+
+### Audiobooks and podcasts
+
+Songs iTunes marks to remember their place (audiobooks, podcasts, or
+**Remember playback position** in a song's Options in iTunes) start where you
+left them, whether you left on the iPod or in iTunes. ORBIT keeps the place in
+the iPod's `Play Counts` file whenever you pause, move on, or leave, and every
+half a minute, and iTunes or Finder takes it at the next sync. One you finish
+starts from the beginning next time.
+
 ### Plays and ratings go back to iTunes
 
 A song counts as played once you've heard 90% of it, while ORBIT is open (not
@@ -229,7 +265,7 @@ played on the iPod, then deletes the file. ORBIT makes a new one when it next
 opens. Only songs synced by iTunes or Finder can be rated (Rate Song… only
 shows for those).
 
-### Sound: EQ and Gramophone mode
+### Sound: EQ, Crossfade, Sound Check and Gramophone mode
 
 **Settings → EQ** sets Rockbox's own 10-band equaliser to one of 19 presets,
 with its curve drawn above the list:
@@ -250,6 +286,22 @@ It's heard straight away on Rockbox 4.0 and later; Rockbox 3.15 applies it from
 its next start, and says so. **Off** turns the EQ off. If you'd set Rockbox's
 EQ by hand, ORBIT shows it as **Custom** and leaves it alone until you pick
 something.
+
+**Settings → Crossfade** fades each song into the next when it ends by itself
+(not when you skip). It's Rockbox's own crossfade: on Rockbox's development
+builds it's heard at once; on 4.0 and 3.15 from the next start, and ORBIT says
+so. It's set in the same place as Rockbox's own Sound Settings, which can
+change its length.
+
+**Settings → Sound Check** plays every song at the same loudness, using what
+iTunes measured (iTunes' or Finder's own Sound Check, which works it out for
+every song in your library: Rockbox can't read it itself). ORBIT turns the
+iPod's volume up or down by that much as each song starts, leaving your volume
+as you set it; it only applies to songs synced by iTunes or Finder, and while
+ORBIT is open.
+
+**Settings → Appearance** switches the lists between **Dark** and **Light**.
+Now Playing and the lock screen stay dark, over the cover.
 
 **Settings → Gramophone mode** plays the music through the iPod's clicker, the
 little speaker that makes the wheel's clicks. It sounds like a gramophone, as
@@ -317,7 +369,7 @@ or **Shuffle All** opens Now Playing straight away.
   daily build of 17 December 2026 (`406411b`),** each in Rockbox's own nano 2G
   simulator (real Rockbox firmware, built for the desktop). The daily build ran
   the development `orbit.rock` unchanged, as your iPod would. An automated run
-  of 125 checks passes on each (121 on 3.15, which can't start in a plugin):
+  of 137 checks passes on each (133 on 3.15, which can't start in a plugin):
   - the library read from Rockbox's database;
   - cover art stored every way there is, each compared pixel by pixel with the
     original picture, including artwork iTunes keeps in its own database;

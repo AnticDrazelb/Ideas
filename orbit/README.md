@@ -182,9 +182,13 @@ measured on hardware.
     a letter a click when spun fast
   - Now Playing (blurred backdrop, volume in notches, scrubbing, hold ⏮ ⏭ to
     rewind and fast-forward), always one press from home
-  - settings (shuffle, repeat, EQ, Gramophone mode, accent colour, wheel
-    clicks, reduce motion, open at power-on, remove duplicates), toasts, and a
-    lock screen on hold (the time, the battery, the song)
+  - settings (shuffle, repeat, crossfade, Sound Check, EQ, Gramophone mode,
+    light or dark lists, accent colour, wheel clicks, reduce motion, open at
+    power-on, remove duplicates), toasts, and a lock screen on hold (the time,
+    the battery, the song)
+  - search on the wheel (artists, albums and songs, by the start of a word),
+    Genres, Composers, Shuffle Albums, and albums of any length
+  - lyrics: timed (`.lrc`, the line being sung lit and followed) or plain
   - options on hold ⏯: Play Next and Add to Up Next (in iPhone order: Play Next
     goes first, Up Next after everything queued), Add to Playlist, the Up Next
     list itself (pick, remove, clear), Go to Album or Artist, Delete a song, an
@@ -197,7 +201,13 @@ measured on hardware.
     fitted from published measurements (`tools/eqfit.py`, data from AutoEq)
   - a start-up picture, the same one Rockbox shows at power-on in ORBIT's build
 - The Rockbox plugin (`rockbox/`), which runs it on the iPod with:
-  - the real library from Rockbox's database
+  - the real library from Rockbox's database, kept in ORBIT's own copy so it
+    opens at once until the database changes
+  - genres and composers from the database; lyrics from `.lrc` files and from
+    ID3, MP4, FLAC and Ogg tags
+  - iTunes' Sound Check (as a volume offset per song), Rockbox's crossfade, and
+    places remembered in audiobooks and podcasts, kept in `Play Counts` for
+    iTunes
   - real playback through Rockbox: queue, shuffle, repeat, volume, seek, auto-advance
   - cover art from iTunes' own artwork database, folder images, or embedded in
     the files, cached on disk
@@ -225,7 +235,7 @@ measured on hardware.
     behaviour on each, and an installer that reads which one the iPod runs
 - Automated tests in Rockbox's own nano 2G simulator, which is real Rockbox
   firmware compiled for a PC (`rockbox/test/`), on 3.15, 4.0, the development
-  build and the 17 December 2026 daily build, 125 checks each (121 on 3.15):
+  build and the 17 December 2026 daily build, 137 checks each (133 on 3.15):
   - the library, every way a cover can be stored (checked pixel by pixel),
     iTunes artwork, playback, seeking, shuffle, repeat, volume, the end of an
     album, leaving and re-entering, resuming after power-off, booting straight
@@ -236,6 +246,9 @@ measured on hardware.
     and coming back after USB
   - plays and star ratings written where iTunes reads them (checked with
     libgpod), and the smart playlists
+  - Sound Check, a remembered place (read back with libgpod), crossfade,
+    genres, composers, lyrics from each kind of file, search, Shuffle Albums,
+    and the library read back from ORBIT's copy
   - a 2,400-song library under the iPod's real memory budget
 - Tests of the core itself (`tools/coretest.js`, on the WebAssembly build) for
   what the simulator can't do: finger positions on the wheel, so jitter and
@@ -246,7 +259,7 @@ library, art and playback. Still to measure there: the real frame times (the
 numbers above are instruction counts) and how long the library takes to load from
 its flash.
 
-**Coming next:** opening instantly; a library refresh after a sync; search;
-then lyrics, photos and audiobooks.
+**Coming next:** a library refresh after a sync without reopening; photos;
+podcasts listed on their own.
 
 Inter is © The Inter Project Authors, SIL Open Font License 1.1.

@@ -63,6 +63,10 @@ static bool tc_next(struct tagcache_search *t, char *buf, long len)
 #endif
 
 #define CACHE_DIR ROCKBOX_DIR "/orbit"                  /* ORBIT's own files */
+static bool sc_on; static int sc_off;                   /* Sound Check (see "listening") */
+static int st_track;
+static void sc_apply(int t, bool force);
+static void cats_forget(void);
 
 /* ------------------------------------------------------------------ tracing
  * In Rockbox's simulator ORBIT logs what it does to orbit/trace.log, so the
@@ -649,7 +653,7 @@ void player_volume_step(int notches)
     int step = MAX(1, (hi - lo) / 40), v = CLAMP(VOLUME + notches * step, lo, hi);
     if (v == VOLUME) return;
     VOLUME = v;
-    rb->sound_set(SOUND_VOLUME, v);
+    rb->sound_set(SOUND_VOLUME, CLAMP(v + sc_off, rb->sound_min(SOUND_VOLUME), MAX(hi, v)));
     rb->settings_save();               /* as Rockbox does on every volume step */
     TRACE("volume pct=%d db=%d", player_volume(), v);
 }
@@ -1245,7 +1249,7 @@ static void prefs_write(void)
 /* (the clicker speaker's mode rides along, in bits 12-13) */
 void plat_save_prefs(uint32_t p)
 {
-    prefs.prefs = (p & ~0x3000u) | (uint32_t)spk_mode << 12;
+    prefs.prefs = (p & ~0x7000u) | (uint32_t)spk_mode << 12 | (uint32_t)sc_on << 14;
     prefs_write();
     TRACE("prefs %lx", (unsigned long)prefs.prefs);
 }
@@ -1431,6 +1435,36 @@ int plat_eq(int preset)
 
 int plat_eq_live(void) { return !OLD_API; }
 
+/* Crossfade: Rockbox's own, as its Sound Settings set it (when a song ends
+ * by itself). Before Rockbox's development builds it's heard from the next
+ * start: there's no way for a plugin to apply it. */
+int plat_crossfade(int on)
+{
+    struct user_settings *gs = rb->global_settings;
+    if ((on == 0 || on == 1) && (gs->crossfade != 0) != on) {
+        gs->crossfade = on;                                 /* 1: "auto track change" */
+#if PLUGIN_API_VERSION >= 287
+        rb->settings_apply(false);
+        sc_apply(st_track, true);                           /* that put the volume back */
+#endif
+        rb->settings_save();
+        TRACE("crossfade on=%d live=%d", on, plat_crossfade_live());
+    }
+    return gs->crossfade != 0;
+}
+int plat_crossfade_live(void) { return PLUGIN_API_VERSION >= 287; }
+
+int plat_soundcheck(int on)
+{
+    if ((on == 0 || on == 1) && sc_on != on) {
+        sc_on = on;
+        plat_save_prefs(prefs.prefs);
+        sc_apply(st_track, false);
+        TRACE("soundcheck on=%d", on);
+    }
+    return sc_on;
+}
+
 /* the core's sim-only transport hooks, unused here */
 void plat_audio_start(int t) { (void)t; }
 void plat_audio_pause(int p) { (void)p; }
@@ -1605,6 +1639,61 @@ static bool id3_picture(int ver, long n)
     return copy_jpeg(a, b, n - (R.taken - start), rd_byte);
 }
 
+/* The same readers find a song's words (see plat_lyrics) */
+static int ext_mode;                   /* 0: its cover; 1: its words */
+#define LYR_BYTES 4096
+static char lyr_text[LYR_BYTES];
+static int lyr_put;
+static void lyr_ucs(uint32_t u)        /* a character, as UTF-8 */
+{
+    if (lyr_put > LYR_BYTES - 5 || !u) return;
+    if (u < 0x80) lyr_text[lyr_put++] = (char)u;
+    else if (u < 0x800) { lyr_text[lyr_put++] = (char)(0xc0 | u >> 6); lyr_text[lyr_put++] = (char)(0x80 | (u & 63)); }
+    else if (u < 0x10000) {
+        lyr_text[lyr_put++] = (char)(0xe0 | u >> 12); lyr_text[lyr_put++] = (char)(0x80 | (u >> 6 & 63));
+        lyr_text[lyr_put++] = (char)(0x80 | (u & 63));
+    } else {
+        lyr_text[lyr_put++] = (char)(0xf0 | u >> 18); lyr_text[lyr_put++] = (char)(0x80 | (u >> 12 & 63));
+        lyr_text[lyr_put++] = (char)(0x80 | (u >> 6 & 63)); lyr_text[lyr_put++] = (char)(0x80 | (u & 63));
+    }
+}
+/* ID3's unsynchronised lyrics (USLT, ULT in 2.2): encoding, language, a
+ * description, then the words, in that encoding */
+static bool id3_lyrics(long n)
+{
+    long start = R.taken;
+    int enc = rd_byte();
+    rd_skip(3);
+    bool wide = enc == 1 || enc == 2, little = enc == 1;
+    for (bool desc = true; R.taken - start < n;) {
+        uint32_t u;
+        if (!wide) {
+            int c = rd_byte();
+            if (c < 0) break;
+            if (desc) { if (!c) desc = false; continue; }
+            if (!c) break;
+            if (enc == 3 || c < 0x80) { if (lyr_put < LYR_BYTES - 1) lyr_text[lyr_put++] = (char)c; }
+            else lyr_ucs((uint32_t)c);
+            continue;
+        }
+        int a = rd_byte(), b = rd_byte();
+        if (a < 0 || b < 0) break;
+        if (enc == 1 && a == 0xff && b == 0xfe) { little = true; continue; }      /* each string's BOM */
+        if (enc == 1 && a == 0xfe && b == 0xff) { little = false; continue; }
+        u = little ? (uint32_t)(a | b << 8) : (uint32_t)(a << 8 | b);
+        if (desc) { if (!u) desc = false; continue; }
+        if (!u) break;
+        if (u >= 0xd800 && u < 0xdc00 && R.taken - start + 2 <= n) {
+            int c = rd_byte(), d = rd_byte();
+            uint32_t lo = little ? (uint32_t)(c | d << 8) : (uint32_t)(c << 8 | d);
+            u = 0x10000 + ((u - 0xd800) << 10) + (lo - 0xdc00);
+        }
+        lyr_ucs(u);
+    }
+    return lyr_put > 0;
+}
+static bool id3_want(int ver, long n) { return ext_mode ? id3_lyrics(n) : id3_picture(ver, n); }
+
 static bool id3_extract(int fd)
 {
     unsigned char h[10];
@@ -1635,7 +1724,8 @@ static bool id3_extract(int fd)
             fl = rd_be(2);
         }
         if (fsize <= 0 || fsize > size) break;
-        bool pic = !rb->memcmp(id, ver == 2 ? "PIC" : "APIC", idlen);
+        bool pic = ext_mode ? !rb->memcmp(id, ver == 2 ? "ULT" : "USLT", idlen)
+                            : !rb->memcmp(id, ver == 2 ? "PIC" : "APIC", idlen);
         if (ver == 4) {
             /* the size is of the bytes on disk */
             long after = R.left - fsize;
@@ -1645,7 +1735,7 @@ static bool id3_extract(int fd)
                 R.last = 0;
                 if (fl & 0x40) rd_byte();                    /* group id */
                 if (fl & 0x01) rd_be(4);                     /* data length */
-                if (id3_picture(4, BIG)) return true;     /* R.left bounds it */
+                if (id3_want(4, R.left)) return true;      /* R.left bounds it */
                 R.unsync = false;
             }
             rd_skip_raw(R.left);
@@ -1656,7 +1746,7 @@ static bool id3_extract(int fd)
             if (pic && !(ver == 3 && (fl & 0xc0))) {         /* not compressed or encrypted */
                 long n = fsize;
                 if (ver == 3 && (fl & 0x20)) { rd_byte(); n--; }   /* group id */
-                if (id3_picture(ver, n)) return true;
+                if (id3_want(ver, n)) return true;
             }
             rd_skip(fsize - (R.taken - start));
         }
@@ -1678,6 +1768,34 @@ static bool flac_picture(long n)       /* the PICTURE block body, n bytes */
     return copy_jpeg(a, b, len - 2, rd_byte);
 }
 
+static uint32_t le_from(int (*next)(void))
+{
+    uint32_t v = 0;
+    for (int i = 0; i < 4; i++) { int c = next(); v |= (uint32_t)(c < 0 ? 0 : c) << (8 * i); }
+    return v;
+}
+/* a Vorbis comment block's words, after its vendor string */
+static bool vc_lyrics(int (*next)(void), uint32_t count)
+{
+    for (uint32_t k = 0; k < count; k++) {
+        long len = le_from(next), used = 0;
+        char key[24]; int kl = 0, c = 0;
+        while (used < len && (c = next()) >= 0) {
+            used++;
+            if (c == '=') break;
+            if (kl < (int)sizeof key - 1) key[kl++] = (char)c;
+        }
+        if (c < 0) return false;
+        key[kl] = 0;
+        if (c == '=' && (!rb->strcasecmp(key, "LYRICS") || !rb->strcasecmp(key, "UNSYNCEDLYRICS"))) {
+            for (; used < len && (c = next()) >= 0; used++) if (lyr_put < LYR_BYTES - 1) lyr_text[lyr_put++] = (char)c;
+            return lyr_put > 0;
+        }
+        for (; used < len; used++) if (next() < 0) return false;
+    }
+    return false;
+}
+
 static bool flac_extract(int fd)
 {
     rd_open(fd, 4, BIG);
@@ -1685,7 +1803,11 @@ static bool flac_extract(int fd)
         int h = rd_byte();
         if (h < 0) return false;
         long len = rd_be(3), start = R.taken;
-        if ((h & 0x7f) == 6 && flac_picture(len)) return true;
+        if (ext_mode && (h & 0x7f) == 4) {
+            for (uint32_t n = le_from(rd_byte); n > 0 && rd_byte() >= 0; n--) ;   /* vendor */
+            return vc_lyrics(rd_byte, le_from(rd_byte));
+        }
+        if (!ext_mode && (h & 0x7f) == 6 && flac_picture(len)) return true;
         rd_skip(len - (R.taken - start));
         if (h & 0x80) return false;                          /* that was the last block */
     }
@@ -1779,6 +1901,7 @@ static bool ogg_extract(int fd)
     }
     for (uint32_t n = og_le(); n > 0 && og_byte() >= 0; n--) ;   /* vendor */
     uint32_t count = og_le();
+    if (ext_mode) return vc_lyrics(og_byte, count);
     for (uint32_t k = 0; k < count; k++) {
         long len = og_le(), used = 0;
         if (len <= 0) continue;
@@ -1839,18 +1962,35 @@ static long mp4_atom(int fd, long at, long end, const char *name, long *size)
     return -1;
 }
 
-static bool mp4_cover(int fd, long *pos)
+static long mp4_ilst(int fd, long *n)
 {
-    long end = rb->lseek(fd, 0, SEEK_END), n, moov, ilst = -1;
-    if ((moov = mp4_atom(fd, 0, end, "moov", &n)) < 0) return false;
-    long moov_end = moov + n, a, an;
+    long end = rb->lseek(fd, 0, SEEK_END), moov, ilst = -1;
+    if ((moov = mp4_atom(fd, 0, end, "moov", n)) < 0) return -1;
+    long moov_end = moov + *n, a, an;
     /* iTunes puts meta in udta; a few taggers put it straight in moov.
      * meta is a "full" atom: 4 bytes of version and flags first. */
     if ((a = mp4_atom(fd, moov, moov_end, "udta", &an)) >= 0 &&
         (a = mp4_atom(fd, a, a + an, "meta", &an)) >= 0)
-        ilst = mp4_atom(fd, a + 4, a + an, "ilst", &n);
+        ilst = mp4_atom(fd, a + 4, a + an, "ilst", n);
     if (ilst < 0 && (a = mp4_atom(fd, moov, moov_end, "meta", &an)) >= 0)
-        ilst = mp4_atom(fd, a + 4, a + an, "ilst", &n);
+        ilst = mp4_atom(fd, a + 4, a + an, "ilst", n);
+    return ilst;
+}
+/* the words: \xa9lyr's data atom, type and locale, then UTF-8 */
+static bool mp4_lyrics(int fd)
+{
+    long n, a, an, dn, ilst = mp4_ilst(fd, &n);
+    if (ilst < 0 || (a = mp4_atom(fd, ilst, ilst + n, "\xa9lyr", &an)) < 0 ||
+        (a = mp4_atom(fd, a, a + an, "data", &dn)) < 0 || dn <= 8) return false;
+    rb->lseek(fd, a + 8, SEEK_SET);
+    int len = (int)MIN(dn - 8, (long)LYR_BYTES - 1);
+    lyr_put = rb->read(fd, lyr_text, len);
+    if (lyr_put < 0) lyr_put = 0;
+    return lyr_put > 0;
+}
+static bool mp4_cover(int fd, long *pos)
+{
+    long n, a, an, ilst = mp4_ilst(fd, &n);
     if (ilst < 0 || (a = mp4_atom(fd, ilst, ilst + n, "covr", &an)) < 0) return false;
     /* each picture: a 'data' atom of type (4 bytes), locale (4), then the bytes */
     for (long at = a, cend = a + an, dn; (at = mp4_atom(fd, at, cend, "data", &dn)) >= 0; at += dn) {
@@ -1879,6 +2019,57 @@ static int extract_cover(const char *path, long *pos)
     }
     rb->close(fd);
     return got;
+}
+
+/* A song's words: from a .lrc file beside it (lines timed, [mm:ss.xx]),
+ * or from its tags (ID3 USLT, MP4 \xa9lyr, Vorbis LYRICS). The last song
+ * asked about is remembered. */
+static int lyr_track = -1;
+static bool lyr_have;
+const char *plat_lyrics(int t)
+{
+    if (t == lyr_track) return lyr_have ? lyr_text : NULL;
+    static char path[MAX_PATH];
+    lyr_track = t; lyr_have = false; lyr_put = 0;
+    if (t < 0 || t >= ntrk || !track_path(t, path, sizeof path)) { path_done(); return NULL; }
+    path_done();
+    const char *from = "none";
+    char *dot = rb->strrchr(path, '.'), ext[8] = "";
+    if (dot && rb->strlen(dot) < sizeof ext && dot - path + 5 < (int)sizeof path) {
+        rb->strlcpy(ext, dot, sizeof ext);
+        rb->strcpy(dot, ".lrc");
+        int fd = rb->open(path, O_RDONLY);
+        if (fd >= 0) {
+            int n = rb->read(fd, lyr_text, LYR_BYTES - 1);
+            rb->close(fd);
+            lyr_put = n > 0 ? n : 0;
+            if (lyr_put >= 3 && !rb->memcmp(lyr_text, "\xef\xbb\xbf", 3)) {    /* a UTF-8 BOM */
+                rb->memmove(lyr_text, lyr_text + 3, lyr_put - 3); lyr_put -= 3;
+            }
+            from = "lrc";
+        }
+        rb->strcpy(dot, ext);
+    }
+    if (!lyr_put) {
+        int fd = rb->open(path, O_RDONLY);
+        unsigned char m[8];
+        if (fd >= 0 && rb->read(fd, m, 8) == 8) {
+            rb->lseek(fd, 0, SEEK_SET);
+            ext_mode = 1;
+            if (!rb->memcmp(m, "ID3", 3)) id3_extract(fd);
+            else if (!rb->memcmp(m, "fLaC", 4)) flac_extract(fd);
+            else if (!rb->memcmp(m, "OggS", 4)) ogg_extract(fd);
+            else if (!rb->memcmp(m + 4, "ftyp", 4)) mp4_lyrics(fd);
+            ext_mode = 0;
+            if (lyr_put) from = "tags";
+        }
+        if (fd >= 0) rb->close(fd);
+    }
+    lyr_text[lyr_put] = 0;
+    for (int i = 0; i < lyr_put; i++) if (lyr_text[i] && lyr_text[i] != ' ' && lyr_text[i] != '\n' && lyr_text[i] != '\r') { lyr_have = true; break; }
+    (void)from;
+    TRACE("lyrics track=%d from=%s bytes=%d", t, lyr_have ? from : "none", lyr_put);
+    return lyr_have ? lyr_text : NULL;
 }
 
 /* --------------------------------------------- the iPod's own copies
@@ -2497,6 +2688,67 @@ static void dead_load(void)               /* while the library is read */
     rb->memset(dead_seen, 0, ndead);
 }
 
+/* ---- the library as it was read, kept: the next start reads it back at
+ * once, until Rockbox's database changes (a sync, a new song: its first
+ * bytes, a commit count among them, and its size), or ORBIT deletes a song */
+#define LIBC_FILE CACHE_DIR "/library.dat"
+#define LIBC_MAGIC 0x314c424fUL                     /* "OBL1" */
+struct libc_head {
+    uint32_t magic, ver;
+    unsigned char db[32]; int32_t db_size, dead_size, maxtrk, maxalb, maxart;   /* the key */
+    int32_t ntrk, nalb, nart, truncated; uint32_t str_used;
+};
+static void libc_key(const char *dbfile, struct libc_head *h)
+{
+    rb->memset(h, 0, sizeof *h);
+    h->magic = LIBC_MAGIC;
+    h->ver = (uint32_t)PLUGIN_API_VERSION << 16 | (uint32_t)sizeof(struct trk) << 8 | (uint32_t)sizeof(struct alb);
+    int fd = rb->open(dbfile, O_RDONLY);
+    h->db_size = -1;
+    if (fd >= 0) { h->db_size = file_size(fd); rb->read(fd, h->db, sizeof h->db); rb->close(fd); }
+    fd = rb->open(DEAD_FILE, O_RDONLY);
+    h->dead_size = fd >= 0 ? file_size(fd) : -1;
+    if (fd >= 0) rb->close(fd);
+    h->maxtrk = maxtrk; h->maxalb = maxalb; h->maxart = maxart;
+}
+#define LIBC_KEY_LEN ((size_t)((char *)&((struct libc_head *)0)->ntrk - (char *)0))
+static bool lib_cache_load(const char *dbfile)
+{
+    struct libc_head want, h;
+    libc_key(dbfile, &want);
+    int fd = rb->open(LIBC_FILE, O_RDONLY);
+    if (fd < 0) return false;
+    bool ok = rb->read(fd, &h, sizeof h) == sizeof h && want.db_size > 0 && !rb->memcmp(&h, &want, LIBC_KEY_LEN)
+              && h.ntrk >= 0 && h.ntrk <= maxtrk && h.nalb >= 0 && h.nalb <= maxalb && h.nart >= 0 && h.nart <= maxart
+              && h.str_used >= 1 && h.str_used <= str_max;
+    ok = ok && rb->read(fd, trk, h.ntrk * sizeof *trk) == (ssize_t)(h.ntrk * sizeof *trk)
+            && rb->read(fd, alb, h.nalb * sizeof *alb) == (ssize_t)(h.nalb * sizeof *alb)
+            && rb->read(fd, art_name, h.nart * sizeof *art_name) == (ssize_t)(h.nart * sizeof *art_name)
+            && rb->read(fd, str, h.str_used) == (ssize_t)h.str_used;
+    rb->close(fd);
+    if (!ok) { TRACE("library cache stale"); return false; }
+    ntrk = h.ntrk; nalb = h.nalb; nart = h.nart; str_used = h.str_used; lib_truncated = h.truncated != 0;
+    TRACE("library cached songs=%d albums=%d", ntrk, nalb);
+    return true;
+}
+static void lib_cache_save(const char *dbfile)
+{
+    struct libc_head h;
+    libc_key(dbfile, &h);
+    h.ntrk = ntrk; h.nalb = nalb; h.nart = nart; h.truncated = lib_truncated; h.str_used = str_used;
+    rb->mkdir(CACHE_DIR);
+    int fd = rb->open(LIBC_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0) return;
+    bool ok = rb->write(fd, &h, sizeof h) == sizeof h
+              && rb->write(fd, trk, ntrk * sizeof *trk) == (ssize_t)(ntrk * sizeof *trk)
+              && rb->write(fd, alb, nalb * sizeof *alb) == (ssize_t)(nalb * sizeof *alb)
+              && rb->write(fd, art_name, nart * sizeof *art_name) == (ssize_t)(nart * sizeof *art_name)
+              && rb->write(fd, str, str_used) == (ssize_t)str_used;
+    rb->close(fd);
+    if (!ok) rb->remove(LIBC_FILE);
+    TRACE("library saved songs=%d ok=%d", ntrk, ok);
+}
+
 /* Leave this file out? Only if it's really gone: a song copied back to the
  * same place is in the library again. */
 static bool dead_skip(const char *path)
@@ -2548,6 +2800,12 @@ static void itfile(int k, char *buf, int len, const char *suffix)
  * next sync, then deletes the file; ORBIT makes a new one when it's gone. */
 #define NO_IDX 0xffff
 static uint16_t *it_idx, *it_pr;        /* per track: its place in iTunes' list; plays << 3 | stars */
+/* per track: iTunes' Sound Check, as dB + 64 (bits 0-6), and whether the
+ * iPod remembers where you were in it (audiobooks, podcasts, or as set in
+ * iTunes), bit 7 */
+static uint8_t *it_fx;
+#define FX_REMEMBER 0x80
+#define FX_DB(t) ((int)(it_fx[t] & 0x7f) - 64)
 static bool pc_ok;                      /* Play Counts there, matching iTunes' list */
 static uint32_t pc_hl, pc_el;           /* its header's and entries' lengths */
 #define MAC_EPOCH 2082844800u           /* iTunes counts seconds (local time) from 1904 */
@@ -2573,12 +2831,43 @@ static void pc_put(const unsigned char *e, int n)
     }
 }
 
+/* Sound Check's value, 1000 * 10^(-dB/10), to whole dB: the points halfway
+ * between -15 and -14 dB, ..., 14 and 15 dB */
+static const uint16_t sc_edge[] = { 28184, 22387, 17783, 14125, 11220, 8913, 7079, 5623, 4467, 3548, 2818, 2239,
+    1778, 1413, 1122, 891, 708, 562, 447, 355, 282, 224, 178, 141, 112, 89, 71, 56, 45, 35 };
+static int sc_db(uint32_t sc)
+{
+    if (!sc) return 0;
+    int d = -15;
+    for (unsigned k = 0; k < sizeof sc_edge / sizeof *sc_edge; k++) d += sc < sc_edge[k];
+    return d;
+}
+
+/* one number in a song's Play Counts entry: read, or written */
+static bool pc_rw(uint32_t i, int off, uint32_t *v, bool write)
+{
+    if (!pc_ok || off + 4 > (int)pc_el) return false;
+    static char name[MAX_PATH];
+    itfile(1, name, sizeof name, "");
+    int fd = rb->open(name, write ? O_RDWR : O_RDONLY);
+    if (fd < 0) return false;
+    unsigned char b[4];
+    off_t at = (off_t)(pc_hl + i * pc_el + (uint32_t)off);
+    bool ok = rb->lseek(fd, at, SEEK_SET) == at;
+    if (write) { put32(b, *v); ok = ok && rb->write(fd, b, 4) == 4; }
+    else { ok = ok && rb->read(fd, b, 4) == 4; if (ok) *v = le32(b); }
+    rb->close(fd);
+    return ok;
+}
+
 /* every song's plays and stars, afresh: at the start, and after a delete */
 static void stats_scan(void)
 {
     smart_reset();
     pc_ok = false;
-    for (int t = 0; t < ntrk; t++) { it_idx[t] = NO_IDX; it_pr[t] = 0; }
+    for (int t = 0; t < ntrk; t++) { it_idx[t] = NO_IDX; it_pr[t] = 0; it_fx[t] = 64; }
+    static struct { uint32_t i, ms; } seed[32];             /* places iTunes knows, for Play Counts */
+    int nseed = 0, remembered = 0;
     int fd = rb->open(ITDB_FILE, O_RDONLY);
     if (fd < 0) return;
     static char name[MAX_PATH], tmp[MAX_PATH], fpath[256];
@@ -2632,6 +2921,13 @@ static void stats_scan(void)
                     rd_at(p + 80); uint32_t plays = rd_le(4);
                     rd_at(p + 88); uint32_t played = rd_le(4);
                     rd_at(p + 104); uint32_t added = rd_le(4);
+                    rd_at(p + 76); uint32_t sc = rd_le(4);
+                    rd_at(p + 108); uint32_t bm = rd_le(4), pcbm = 0;
+                    bool remember = false;
+                    if (thl >= 0xD4) {
+                        rd_at(p + 0xA6); remember = rd_byte() == 1;
+                        rd_at(p + 0xD0); remember |= (rd_le(4) & 0x0c) != 0;   /* podcast, audiobook */
+                    }
                     fpath[0] = 0;
                     long q = p + thl;
                     for (uint32_t k = 0; k < nmhod && q < p + (long)ttotal; k++) {
@@ -2649,10 +2945,12 @@ static void stats_scan(void)
                             plays += le32(e);
                             if (le32(e + 4) > played) played = le32(e + 4);
                             if (pc_el >= 16) rating = (int)MIN(le32(e + 12), 100u);
+                            if (pc_el >= 12) pcbm = le32(e + 8);
                         }
                     } else if (out >= 0) {
                         rb->memset(e, 0, 0x1c);
                         put32(e + 12, (uint32_t)rating);
+                        if (remember) put32(e + 8, bm);
                         pc_put(e, 0x1c);
                     }
                     int t = fpath[0] ? track_of_path(fpath) : -1;
@@ -2660,6 +2958,9 @@ static void stats_scan(void)
                         int stars = MIN(rating / 20, 5);
                         it_idx[t] = (uint16_t)i;
                         it_pr[t] = (uint16_t)(MIN(plays, 8191u) << 3 | (unsigned)stars);
+                        it_fx[t] = (uint8_t)((sc_db(sc) + 64) | (remember ? FX_REMEMBER : 0));
+                        remembered += remember;
+                        if (remember && pc >= 0 && !pcbm && bm && nseed < 32) { seed[nseed].i = i; seed[nseed++].ms = bm; }
                         smart_offer(t, added, played, (int)plays, stars);
                         matched++;
                     }
@@ -2683,8 +2984,9 @@ static void stats_scan(void)
         rb->close(out);
         if (ok && rb->rename(tmp, name) >= 0) pc_ok = true; else rb->remove(tmp);
     }
-    TRACE("stats songs=%lu matched=%d play_counts=%d entry=%lu made=%d", (unsigned long)ntr, matched,
-          pc_ok, (unsigned long)pc_el, !had && pc_ok);
+    for (int k = 0; k < nseed; k++) pc_rw(seed[k].i, 8, &seed[k].ms, true);
+    TRACE("stats songs=%lu matched=%d play_counts=%d entry=%lu made=%d remembered=%d", (unsigned long)ntr, matched,
+          pc_ok, (unsigned long)pc_el, !had && pc_ok, remembered);
 }
 
 /* a song's entry in Play Counts: a play now, and/or its stars (-1 keep) */
@@ -2731,11 +3033,50 @@ static int st_track = -1;                 /* (renumbered with the library) */
 static bool st_counted;
 static unsigned long st_elapsed, st_len;
 static void stats_count(int t);
+
+/* Sound Check: each song turned up or down by what iTunes measured, by
+ * setting the player's volume that much off yours (which stays as it is) */
+static bool sc_on;
+static int sc_off;                       /* dB in effect */
+static void vol_range(int *lo, int *hi);
+static void sc_apply(int t, bool force)
+{
+    int want = sc_on && t >= 0 && t < ntrk ? FX_DB(t) : 0;
+    if (want == sc_off && !force) return;
+    sc_off = want;
+    int lo, hi;
+    vol_range(&lo, &hi);
+    rb->sound_set(SOUND_VOLUME, CLAMP(VOLUME + want, rb->sound_min(SOUND_VOLUME), MAX(hi, VOLUME)));
+    TRACE("soundcheck track=%d db=%d", t, want);
+}
+
+/* Remembered places: where you left a song the iPod remembers, kept in
+ * Play Counts (iTunes takes it from there at the next sync), and gone back
+ * to when it plays again */
+static bool bm_pending, bm_paused;
+static long bm_saved_at, bm_try_at;
+static uint32_t bm_want;                /* the place to go back to, once it's started */
+static int bm_tries;
+static bool bm_remembers(int t) { return t >= 0 && t < ntrk && (it_fx[t] & FX_REMEMBER) && it_idx[t] != NO_IDX; }
+static void bm_save(int t, unsigned long ms)
+{
+    uint32_t v = (uint32_t)ms;
+    bool ok = pc_rw(it_idx[t], 8, &v, true);
+    bm_saved_at = *rb->current_tick;
+    (void)ok;
+    TRACE("bookmark save track=%d at=%lu saved=%d", t, ms, ok);
+}
+
 static void stats_tick(void)
 {
     struct mp3entry *id3 = (rb->audio_status() & AUDIO_STATUS_PLAY) ? rb->audio_current_track() : NULL;
     int t = id3 ? player_track() : -1;
     if (t != st_track) {
+        if (bm_remembers(st_track) && st_len && !bm_pending)   /* left: where, or from the top if it ended */
+            bm_save(st_track, st_elapsed + 10000 >= st_len ? 0 : st_elapsed);
+        sc_apply(t, false);
+        bm_pending = bm_remembers(t); bm_paused = false;
+        bm_want = 0; bm_tries = 0; bm_saved_at = *rb->current_tick;
         /* the one before went on to the next, or stopped, at its very end */
         if (st_track >= 0 && st_track < ntrk && !st_counted && st_len && st_elapsed + 2000 >= st_len)
             stats_count(st_track);
@@ -2745,6 +3086,23 @@ static void stats_tick(void)
     }
     if (t < 0 || t >= ntrk || !id3->length) return;
     unsigned long e = id3->elapsed;
+    if (bm_pending && !bm_want) {                           /* starting: back to where you were */
+        uint32_t ms = 0;
+        if (e < 3000 && pc_rw(it_idx[t], 8, &ms, false) && ms > 3000 && ms + 5000 < id3->length) bm_want = ms;
+        else bm_pending = false;
+    }
+    if (bm_pending) {                                       /* (until the seek takes: not as it loads) */
+        long now = *rb->current_tick;
+        if (e + 1500 >= bm_want) { bm_pending = false; TRACE("bookmark resume track=%d at=%lu", t, (unsigned long)bm_want); }
+        else if (bm_tries >= 6) { bm_pending = false; TRACE("bookmark resume failed track=%d", t); }
+        else if (e > 0 && now - bm_try_at > HZ / 2) { rb->audio_ff_rewind((long)bm_want); bm_tries++; bm_try_at = now; }
+        if (bm_pending) return;
+    }
+    if (bm_remembers(t)) {                                  /* paused, or every half minute */
+        bool paused = (rb->audio_status() & AUDIO_STATUS_PAUSE) != 0;
+        if ((paused && !bm_paused) || (!paused && *rb->current_tick - bm_saved_at > 30 * HZ)) bm_save(t, e);
+        bm_paused = paused;
+    }
     if (st_counted && e + 5000 < st_elapsed) st_counted = false;
     st_elapsed = e; st_len = id3->length;
     if (st_counted || e < id3->length / 10 * 9) return;
@@ -2759,6 +3117,7 @@ static void stats_count(int t)
     uint32_t now = mac_now();
     bool saved = pc_update(t, true, -1, now);
     smart_played(t, now, plays);
+    (void)saved;
     TRACE("stats played track=%d plays=%d saved=%d title=%s", t, plays, saved, lib_track(t));
 }
 
@@ -3651,6 +4010,9 @@ int lib_delete(const int *ids, int n)
 {
     static char path[MAX_PATH];
     if (n <= 0) return 0;
+    rb->remove(LIBC_FILE);
+    cats_forget();
+    lyr_track = -1;
     boost(true);
     scratch_claim();
     /* the memory: which songs (kept to the end), then each batch's work */
@@ -4177,6 +4539,96 @@ const int *lib_playlist_songs(int p, int *n)
     return plc;
 }
 
+/* ------------------------------------------------------------ genres and composers
+ * Read from Rockbox's database when first asked for: its list of each, by
+ * name, with the songs left untagged ("<Untagged>") last, as Unknown. A
+ * genre's or composer's songs are the database's files filtered by it, by
+ * album and number, in the playlist's buffer (it's one or the other). */
+#define CAT_MAX 256
+#define CAT_NAMES 6144
+static struct cat {
+    bool done, unknown;
+    int n;
+    int32_t seek[CAT_MAX + 1];            /* where each is in the database, for its filter */
+    uint16_t name[CAT_MAX];
+    char names[CAT_NAMES]; int used;
+} cats[2];
+static int cat_ck = -1;                    /* whose songs plc holds: kind + 2 * i */
+
+static int cat_cmp_kind;
+static int cat_cmp(int a, int b) { struct cat *c = &cats[cat_cmp_kind]; return cmpi(c->names + c->name[a], c->names + c->name[b]); }
+
+static void cats_forget(void) { cats[0].done = cats[1].done = false; cat_ck = -1; }
+
+static struct cat *cats_get(int kind)
+{
+    struct cat *c = &cats[kind & 1];
+    if (c->done) return c;
+    c->done = true; c->n = 0; c->unknown = false; c->used = 0;
+    static struct tagcache_search tcs;
+    static char buf[TAGCACHE_BUFSZ];
+    static int32_t seek[CAT_MAX];
+    static uint16_t name[CAT_MAX];
+    if (!rb->tagcache_search(&tcs, kind ? tag_composer : tag_genre)) return c;
+    while (tc_next(&tcs, buf, sizeof buf)) {
+        if (untagged(buf)) { c->unknown = true; seek[CAT_MAX - 1] = tcs.result_seek; continue; }
+        int len = rb->strlen(buf) + 1;
+        if (c->n >= CAT_MAX - 1 || c->used + len > CAT_NAMES) break;
+        rb->memcpy(c->names + c->used, buf, len);
+        name[c->n] = (uint16_t)c->used; seek[c->n] = tcs.result_seek;
+        c->used += len; c->n++;
+    }
+    rb->tagcache_search_finish(&tcs);
+    int *order = (int *)lyr_text;                           /* free between songs' words */
+    int n = MIN(c->n, (int)(sizeof lyr_text / sizeof(int)));
+    cat_cmp_kind = kind & 1;
+    for (int i = 0; i < n; i++) c->name[i] = name[i];
+    sort_ids(n, cat_cmp, order);
+    for (int i = 0; i < n; i++) { c->name[i] = name[order[i]]; c->seek[i] = seek[order[i]]; }
+    lyr_track = -1;
+    if (c->unknown) c->seek[c->n] = seek[CAT_MAX - 1];
+    TRACE("cats kind=%d n=%d unknown=%d", kind & 1, c->n, c->unknown);
+    return c;
+}
+
+int lib_cats(int kind) { struct cat *c = cats_get(kind); return c->n + c->unknown; }
+const char *lib_cat(int kind, int i)
+{
+    struct cat *c = cats_get(kind);
+    if (i >= 0 && i < c->n) return c->names + c->name[i];
+    return i == c->n && c->unknown ? (kind ? "Unknown Composer" : "Unknown Genre") : "";
+}
+
+static uint32_t cat_key(int t) { return (uint32_t)trk[t].album << 16 | trk[t].no; }
+
+const int *lib_cat_songs(int kind, int i, int *n)
+{
+    static int none[1];
+    struct cat *c = cats_get(kind);
+    *n = 0;
+    if (!plc || i < 0 || i >= c->n + c->unknown) return plc ? plc : none;
+    if (cat_ck == (kind & 1) + 2 * i && !plc_uid) { *n = plc_n; return plc; }
+    static struct tagcache_search tcs;
+    static char buf[TAGCACHE_BUFSZ];
+    plc_uid = 0; plc_n = 0; cat_ck = (kind & 1) + 2 * i;
+    if (rb->tagcache_search(&tcs, tag_filename)) {
+        if (rb->tagcache_search_add_filter(&tcs, kind & 1 ? tag_composer : tag_genre, c->seek[i]))
+            while (plc_n < plc_cap && tc_next(&tcs, buf, sizeof buf)) {
+                int t = track_of_path(buf);
+                if (t >= 0) plc[plc_n++] = t;
+            }
+        rb->tagcache_search_finish(&tcs);
+    }
+    for (int gap = plc_n / 2; gap > 0; gap /= 2)            /* by album, then disc and number */
+        for (int k = gap; k < plc_n; k++)
+            for (int j = k - gap; j >= 0 && cat_key(plc[j]) > cat_key(plc[j + gap]); j -= gap) {
+                int x = plc[j]; plc[j] = plc[j + gap]; plc[j + gap] = x;
+            }
+    TRACE("cat songs kind=%d %s n=%d", kind & 1, lib_cat(kind, i), plc_n);
+    *n = plc_n;
+    return plc;
+}
+
 /* a name that can be a file's */
 static bool pl_name_ok(const char *name)
 {
@@ -4353,6 +4805,8 @@ static void show_splash(const char *msg)
 
 static void cleanup(void)
 {
+    if (bm_remembers(st_track) && current()) bm_save(st_track, current()->elapsed);
+    if (sc_off) rb->sound_set(SOUND_VOLUME, VOLUME);
     spk_stop();
     TRACE("exit");
     trace_close();
@@ -4428,12 +4882,13 @@ enum plugin_status plugin_start(const void *parameter)
      * 4 B for its iTunes id, 4 B for its plays and stars, 4 B of queue (8 B on 3.15, where ORBIT keeps
      * the shuffled order too), and in the string space ~36 B of title and
      * 4 B for a playlist that lists it */
-    maxtrk = MIN(ORBIT_MAX_TRACKS, (int)(pool_left / (OLD_API ? 74 : 70)));
+    maxtrk = MIN(ORBIT_MAX_TRACKS, (int)(pool_left / (OLD_API ? 75 : 71)));
     trk = take(maxtrk * sizeof *trk);
     by_path = take(maxtrk * sizeof *by_path);
     tid_of = take(maxtrk * sizeof *tid_of);
     it_idx = take(maxtrk * sizeof *it_idx);
     it_pr = take(maxtrk * sizeof *it_pr);
+    it_fx = take(maxtrk);
     qbuf = take(maxtrk * sizeof(int) + maxalb * sizeof(struct alb));
 #if OLD_API
     q_orig = qbuf;                         /* qbuf is free once the library is sorted */
@@ -4442,7 +4897,7 @@ enum plugin_status plugin_start(const void *parameter)
 #endif
     str_max = pool_left > 16 ? pool_left - 16 : 0;
     str = take(str_max);
-    if (!trk || !by_path || !tid_of || !it_idx || !it_pr || !qbuf || !str) { rb->splash(HZ * 2, "ORBIT: not enough memory"); return PLUGIN_ERROR; }
+    if (!trk || !by_path || !tid_of || !it_idx || !it_pr || !it_fx || !qbuf || !str) { rb->splash(HZ * 2, "ORBIT: not enough memory"); return PLUGIN_ERROR; }
     show_splash("");                            /* as ORBIT's Rockbox shows from power-on */
     trace_open();
     TRACE("start api=%d maxtrk=%d", PLUGIN_API_VERSION, maxtrk);
@@ -4492,7 +4947,7 @@ enum plugin_status plugin_start(const void *parameter)
         rb->splash(HZ * 4, "No music database yet. Hold MENU to leave, then Settings > "
                            "General Settings > Database > Initialize Now");
     else {
-        build_library();
+        if (!lib_cache_load(dbfile)) { build_library(); lib_cache_save(dbfile); }
         paths_index();
         ipod_scan();
         stats_scan();
@@ -4523,7 +4978,7 @@ enum plugin_status plugin_start(const void *parameter)
     rb->lcd_set_viewport(NULL);
     /* ORBIT's own settings; the speaker's first, as orbit_init asks for it */
     bool have_prefs = prefs_read() && prefs.prefs;
-    if (have_prefs) spk_mode = (int)(prefs.prefs >> 12 & 3) % 3;
+    if (have_prefs) { spk_mode = (int)(prefs.prefs >> 12 & 3) % 3; sc_on = (prefs.prefs >> 14 & 1) != 0; }
     TRACE("eq now=%d speaker=%d", plat_eq(-1), spk_mode);
     orbit_init();
     if (have_prefs) orbit_set_prefs(prefs.prefs);

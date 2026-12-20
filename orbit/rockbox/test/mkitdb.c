@@ -33,7 +33,8 @@ static int dump(const char *mount)
     if (!db) { fprintf(stderr, "parse: %s\n", err ? err->message : "?"); return 1; }
     for (GList *l = db->tracks; l; l = l->next) {
         Itdb_Track *t = l->data;
-        printf("T\t%s\t%s\t%u\t%u\n", t->ipod_path, t->title ? t->title : "", t->playcount, t->rating);
+        printf("T\t%s\t%s\t%u\t%u\t%u\n", t->ipod_path, t->title ? t->title : "", t->playcount, t->rating,
+               t->bookmark_time);
     }
     for (GList *l = db->playlists; l; l = l->next) {
         Itdb_Playlist *pl = l->data;
@@ -90,6 +91,11 @@ int main(int argc, char **argv)
         t->tracklen = atoi(fld[6]);
         t->filetype = g_strdup("AAC audio file");
         t->mediatype = ITDB_MEDIATYPE_AUDIO;
+        /* iTunes' Sound Check (1000 * 10^(-dB/10)) on two; one it remembers
+         * your place in, with a place */
+        if (!strcmp(fld[1], "Mooring")) t->soundcheck = 3981;          /* -6 dB */
+        if (!strcmp(fld[1], "Barometer")) t->soundcheck = 251;         /* +6 dB */
+        if (!strcmp(fld[1], "Pilot Boat")) { t->remember_playback_position = 1; t->bookmark_time = 4000; }
         char full[4096];
         snprintf(full, sizeof full, "%s/%s", argv[1], fld[0]);
         struct stat st;

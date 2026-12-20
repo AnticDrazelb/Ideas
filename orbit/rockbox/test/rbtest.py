@@ -1162,7 +1162,7 @@ def run(simdir, dbtool, lib, out, big=None):
         sim.wait(r"^shuffle on=0$", n, 3)
 
         # ---------------------------------------------------- plays and stars: smart playlists, and iTunes
-        st = sim.last(r"^stats songs=(\d+) matched=(\d+) play_counts=(\d) entry=(\d+) made=(\d)$")
+        st = sim.last(r"^stats songs=(\d+) matched=(\d+) play_counts=(\d) entry=(\d+) made=(\d) remembered=(\d+)$")
         rep.check("iTunes' plays and stars read, with the iPod's Play Counts",
                   st and int(st.group(1)) == len(songs0) and int(st.group(2)) > len(songs0) // 2
                   and st.group(3) == "1" and st.group(5) == "0", st and st.group(0))
@@ -1216,6 +1216,151 @@ def run(simdir, dbtool, lib, out, big=None):
         labs = sim.labels()
         rep.check("Top Rated lists it", "Front" in labs, labs)
         sim.lcd("16b-top-rated")
+        # ---------------------------------------------------- Sound Check, and a place remembered
+        sim.back_home()
+        sim.open("Settings")
+        sim.select_row("Sound Check", up_first=True)
+        n = sim.mark()
+        sim.key(SELECT, gap=0.8)
+        on = sim.wait(r"^soundcheck on=1$", n, 3)
+        sim.back_home()
+        sim.open("Albums")
+        sim.open("Harbourmaster")
+        n = sim.open("Mooring")
+        d1 = sim.wait(r"^soundcheck track=\d+ db=(-?\d+)$", n, 10)
+        sim.key(MENU, gap=0.6)
+        prevbm = sim.last(r"^bookmark save track=\d+ at=(\d+) saved=1$")    # (if it's played before)
+        want = int(prevbm.group(1)) if prevbm else 4000
+        n = sim.open("Pilot Boat")
+        d2 = sim.wait(r"^soundcheck track=\d+ db=(-?\d+)$", n, 10)
+        rep.check("Sound Check: each song as loud as iTunes measured (Mooring -6 dB, then Pilot Boat as it is)",
+                  on and d1 and d1.group(1) == "-6" and d2 and d2.group(1) == "0",
+                  "%s / %s / %s" % (on and on.group(0), d1 and d1.group(0), d2 and d2.group(0)))
+        res = sim.wait(r"^bookmark resume track=\d+ at=(\d+)$", n, 10)
+        time.sleep(2)
+        n2 = sim.act(PLAY, r"^toggle playing=0")
+        sv = sim.wait(r"^bookmark save track=\d+ at=(\d+) saved=1$", n2, 3)
+        r = subprocess.run([os.path.join(lib, "itunes-covers", "mkitdb"), "dump", sim.disk], capture_output=True, text=True)
+        bmk = [int(f[5]) for f in (l.split("\t") for l in r.stdout.splitlines()) if f[0] == "T" and len(f) > 5 and f[2] == "Pilot Boat"]
+        rep.check("a song iTunes remembers your place in starts there (4 s), and keeps where it's paused, "
+                  "where iTunes reads it (libgpod)",
+                  st and st.group(6) == "1" and ((res and int(res.group(1)) == want) if want > 3000 else not res)
+                  and sv and int(sv.group(1)) > max(want, 0)
+                  and bmk and abs(bmk[0] - int(sv.group(1))) < 100,
+                  "%s / %s / %s / %s / %s" % (st and st.group(6), want, res and res.group(0), sv and sv.group(0), bmk))
+        sim.key(MENU, gap=0.6)
+        sim.back_home()
+        sim.open("Settings")
+        sim.select_row("Sound Check", up_first=True)
+        n = sim.mark()
+        sim.key(SELECT, gap=0.8)
+        off = sim.wait(r"^soundcheck on=0$", n, 3)
+        # crossfade: Rockbox's own setting; heard at once where Rockbox lets a plugin apply it
+        sim.select_row("Crossfade", up_first=True)
+        n = sim.mark()
+        sim.key(SELECT, gap=0.8)
+        cf = sim.wait(r"^crossfade on=1 live=(\d)$", n, 3)
+        t = sim.wait(r"^toast (.*)$", n, 1)
+        n = sim.mark()
+        sim.key(SELECT, gap=0.8)
+        cf0 = sim.wait(r"^crossfade on=0", n, 3)
+        live = api_no >= 287
+        rep.check("Crossfade: on and off" + (" (heard at once)" if live else " (heard from the next start, and says so)"),
+                  off and cf and cf.group(1) == ("1" if live else "0") and cf0
+                  and (t and t.group(1)) == ("Songs fade into each other" if live else "Heard from the next start"),
+                  "%s / %s / %s / %s" % (off and off.group(0), cf and cf.group(0), t and t.group(0), cf0 and cf0.group(0)))
+        # Appearance: light
+        sim.select_row("Appearance", up_first=True)
+        n = sim.mark()
+        sim.key(SELECT, gap=0.8)
+        pf = sim.wait(r"^prefs ([0-9a-f]+)$", n, 3)
+        sim.lcd("40-light-settings")
+        n = sim.mark()
+        sim.key(SELECT, gap=0.8)
+        pf2 = sim.wait(r"^prefs ([0-9a-f]+)$", n, 3)
+        rep.check("Appearance: Light, kept, then Dark", pf and int(pf.group(1), 16) & 0x40 and pf2
+                  and not int(pf2.group(1), 16) & 0x40, "%s / %s" % (pf and pf.group(0), pf2 and pf2.group(0)))
+
+        # ---------------------------------------------------- genres and composers
+        sim.back_home()
+        sim.open("Genres")
+        g = sim.labels()
+        rep.check("Genres: from Rockbox's database, by name, the untagged last", g == exp["genres"], g)
+        sim.open("Post-Rock")
+        w = sim.where()
+        g = sim.labels()
+        rep.check("a genre's songs, by album", w and w[0] == "Post-Rock"
+                  and g == ["Clay", "Glaze", "Firing", "Bone China", "Root", "Pith"], "%s %s" % (w, g))
+        sim.lcd("41-genre")
+        sim.back_home()
+        sim.open("Composers")
+        c = sim.labels()
+        sim.open("Ilse Brandt")
+        c2 = sim.labels()
+        rep.check("Composers, and a composer's songs", c == exp["composers"] and c2 == ["Clay", "Glaze", "Firing", "Bone China", "Root", "Pith"],
+                  "%s %s" % (c, c2))
+
+        # ---------------------------------------------------- lyrics
+        got = {}
+        for album, song, down in (("Static Garden", "Fern", 0), ("Marrow", "Bone China", 1), ("Ember Season", "Kindling", 0),
+                                  ("Thaw", "Meltwater", 0)):
+            sim.back_home()
+            sim.open("Albums")
+            sim.open(album)
+            sim.select_row(song)
+            n = sim.mark()
+            try:
+                sim.option("Lyrics")
+            except Fail as e:
+                got[song] = str(e)
+                continue
+            src = sim.wait(r"^lyrics track=\d+ from=(\w+)", n, 3)
+            for _ in range(down):
+                sim.key(sim.down_key, gap=0.5)
+            w = sim.where()
+            got[song] = (w and w[0], w and w[2], src and src.group(1))
+            if song == "Fern":
+                sim.lcd("42-lyrics")
+        sim.back_home()
+        sim.open("Albums")
+        sim.open("Marrow")
+        sim.select_row("Root")
+        sim.options()
+        opts = sim.labels()
+        sim.key(MENU, gap=0.6)
+        rep.check("Lyrics: from a .lrc beside the song, ID3 (UTF-16), MP4 and FLAC tags; none offered where there are none",
+                  got == {"Fern": ("Lyrics", "Fern unfurls", "lrc"), "Bone China": ("Lyrics", "caf\u00e9 at dawn", "tags"),
+                          "Kindling": ("Lyrics", "Strike the match", "tags"), "Meltwater": ("Lyrics", "Meltwater running", "tags")}
+                  and "Lyrics" not in opts, "%s %s" % (got, opts))
+
+        # ---------------------------------------------------- search, and Shuffle Albums
+        sim.back_home()
+        sim.open("Search")
+        typed, n = sim.type_name("MO")
+        time.sleep(0.5)
+        w = sim.where()
+        found = sim.labels()
+        rep.check("Search: artists, albums and songs with a word starting so",
+                  w and w[0] == "Search" and {"Cassia Moor", "Moss", "Mooring"} <= set(found)
+                  and all(any(x.lower().startswith("mo") for x in f.replace("&", " ").split()) for f in found),
+                  "%s %s" % (w, found))
+        sim.lcd("43-search")
+        sim.select_row("Moss")
+        n = sim.mark()
+        sim.key(SELECT, gap=0.8)
+        now = sim.wait(r"^now track=\d+ .*title=Moss", n, 10) or sim.wait(r"^now .*Moss", n, 1)
+        rep.check("a song found plays", now, now and now.group(0))
+        sim.key(MENU, gap=0.6)
+        sim.back_home()
+        n = sim.open("Shuffle Albums")
+        p = sim.wait(r"^play n=(\d+) first=0 start=\d+ shuffle=0", n, 5)
+        rep.check("Shuffle Albums: every album, in turn, shuffle off", p and int(p.group(1)) == exp["tracks"],
+                  p and p.group(0))
+        time.sleep(1)
+        sim.act(PLAY, r"^toggle playing=0")             # (no more plays counted from here)
+        sim.key(MENU, gap=0.6)
+        sim.back_home()
+
         songs0, lists0 = itdb_dump(lib, sim.disk)        # as they are now: plays have been counted
         pc_now = open(os.path.join(itunes, "Play Counts"), "rb").read()
 
@@ -1492,6 +1637,18 @@ def run(simdir, dbtool, lib, out, big=None):
         sim.stop()
         n = sim.mark()
         sim.start()
+        lib_lines = [l for l in sim.read() if l.startswith("library ")]
+        saved, ok_cache = None, None
+        for l in lib_lines:
+            m = re.match(r"^library (saved|cached) songs=(\d+)", l)
+            if not m:
+                continue
+            if m.group(1) == "saved":
+                saved = m.group(2)
+            else:
+                ok_cache = (ok_cache is not False) and m.group(2) == saved
+        rep.check("opening again reads the library back from ORBIT's copy at once (read afresh after a delete, or a "
+                  "change to Rockbox's database)", ok_cache, lib_lines[-8:])
         if api_no >= 273:
             st = sim.wait(r"^start api=", n, 30)
             r = sim.wait(r"^resumable index=(-?\d+) elapsed=(\d+) title=(.*)$", n, 15)

@@ -12,14 +12,14 @@ then checks two things:
 
 | file | |
 |---|---|
-| `make_testlib.py` | 23 fictional albums, 71 songs: one album per way a cover can be stored (folder JPEG/BMP, progressive JPEG, ID3v2.2/2.3/2.4 incl. unsynchronised and UTF-16, PNG before JPEG, FLAC, MP4 incl. Exif JPEG and PNG before JPEG, Ogg Vorbis/Opus, legacy COVERART), plus albums synced "by iTunes": songs in `iPod_Control/Music` with an iTunesDB and the artwork in iTunes' ArtworkDB and `.ithmb` files only (square, PNG-sourced, wide, none, and an album iTunes knows by another name than its tags), with an iTunes playlist, the Play Counts and two On-The-Go playlists the iPod keeps between syncs, and two songs there twice (a loose copy of an iTunes song, and a lower-bitrate copy); and two playlist files in `/Playlists`, an `.m3u8` with a byte-order mark and Windows line ends, and an `.m3u` with every path style a computer writes (`/Volumes/IPOD/…`, relative, `E:\…`, `file://` with `%20`s, and one song that isn't there). ID3 tags are written byte by byte. |
+| `make_testlib.py` | 23 fictional albums, 71 songs: one album per way a cover can be stored (folder JPEG/BMP, progressive JPEG, ID3v2.2/2.3/2.4 incl. unsynchronised and UTF-16, PNG before JPEG, FLAC, MP4 incl. Exif JPEG and PNG before JPEG, Ogg Vorbis/Opus, legacy COVERART), genres and composers on some, a `.lrc` file and lyrics in ID3 (UTF-16), MP4 and FLAC tags, plus albums synced "by iTunes" (one with Sound Check, one that remembers its place): songs in `iPod_Control/Music` with an iTunesDB and the artwork in iTunes' ArtworkDB and `.ithmb` files only (square, PNG-sourced, wide, none, and an album iTunes knows by another name than its tags), with an iTunes playlist, the Play Counts and two On-The-Go playlists the iPod keeps between syncs, and two songs there twice (a loose copy of an iTunes song, and a lower-bitrate copy); and two playlist files in `/Playlists`, an `.m3u8` with a byte-order mark and Windows line ends, and an `.m3u` with every path style a computer writes (`/Volumes/IPOD/…`, relative, `E:\…`, `file://` with `%20`s, and one song that isn't there). ID3 tags are written byte by byte. |
 | `mkitdb.c` | writes that iTunesDB and ArtworkDB with libgpod, as iTunes would for a nano 2G (built and run by `make_testlib.py`); `mkitdb dump` prints what libgpod reads on an iPod, and `mkitdb rewrite` has libgpod write an iTunesDB afresh, to check ORBIT's edits against |
 | `make_biglib.py` | 2,400 one-second songs, for the memory limit |
 | `rbtest.py` | the test: one simulator, one database tool, one library |
 | `installer-test.sh` | the installers (`dist/orbit-installer`), on made-up iPods in a temporary folder: which build each Rockbox gets, the shortcut, and the start-up screen swap, its backup and undo, and when it isn't offered. `sh installer-test.sh` for `install-orbit.sh`, `sh installer-test.sh ps` for the PowerShell one (25 checks each) |
 | `eqcheck/` | builds Rockbox's own fixed-point EQ filter code (`lib/rbcodec/dsp/dsp_filter.c`) for this computer, works out what each preset really does from 20 Hz to 20 kHz, and compares it with the curve `tools/eqfit.py` designed: `sh eqcheck/run.sh ROCKBOX_SOURCE` |
 
-## What it checks (125 checks per version, 121 on 3.15)
+## What it checks (137 checks per version, 133 on 3.15)
 
 - the library: song, album and artist counts from the database;
 - iTunes' artwork database: every synced album with artwork is found and
@@ -90,6 +90,17 @@ then checks two things:
   starts with the four smart playlists, Recently Played leads with the song
   heard last, Most Played with the most played, and Top Rated lists the
   song just rated;
+- Sound Check: the iPod's volume goes 6 dB down for a song iTunes measured
+  so, and back for one without; a song iTunes remembers the place in starts
+  there, and where it's paused is what libgpod then reads; Crossfade on and
+  off (heard at once on the development build, "Heard from the next start"
+  before); Appearance light and back, kept in ORBIT's settings;
+- Genres and Composers as the database has them, by name, the untagged last,
+  and their songs album by album; lyrics from a `.lrc` file, ID3 USLT in
+  UTF-16 (an accented letter checked), MP4 and FLAC, and no Lyrics option
+  where there are none; Search ("mo": artists, albums and songs with a word
+  starting so) and playing a song found; Shuffle Albums queues every song,
+  shuffle off; opening again reads the library back from ORBIT's copy;
 - EQ: Off and the 19 presets; picking Like Beats sets Rockbox's own
   equaliser's ten bands and precut exactly as `src/eqpresets.h` says, and
   turns it on (heard at once on 4.0 and later; 3.15 says "Heard from the next

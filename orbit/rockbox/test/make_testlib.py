@@ -101,6 +101,16 @@ ROAD_TRIP = ["Mooring", "Tide Table", "Barometer", "Prairie", "Blank Road"]
 DUPES = [("Harbourmaster", "Tide Table", "Music", "64k"),        # loose copy: goes
          ("Saltwater Radio", "Buoy", "Music", "128k")]           # better copy: stays, the 64k goes
 
+# genres and composers, by artist (the rest have none: Unknown)
+GENRES = {"Orrin Vale": "Folk", "Cassia Moor": "Folk", "Sable Fen": "Post-Rock", "Wren Halloway": "Ambient",
+          "Juno Pell": "Synthpop", "Pell & Rowan": "Synthpop"}
+COMPOSERS = {"Sable Fen": "Ilse Brandt", "Wren Halloway": "Wren Halloway"}
+# songs' words: a .lrc beside one, and in the tags of others (ID3 USLT in
+# UTF-16, MP4, FLAC)
+LRC = {"Fern": "[ar:Orrin Vale]\n[00:00.50]Fern unfurls\n[00:04.00]light comes down\n[00:07.00]moss keeps time\n"}
+LYRICS = {"Bone China": "Thin as china\ncaf\u00e9 at dawn\n", "Kindling": "Strike the match\nwatch it catch\n",
+          "Meltwater": "Meltwater running\ndown to the sea\n"}
+
 # On-The-Go playlists made on the iPod (iTunes reads them at the next sync)
 OTG = [["Barometer", "Mooring", "Prairie"], ["Front", "Barometer"]]
 
@@ -196,12 +206,23 @@ def apic_body(img, mime=b"image/jpeg", desc=b"", enc=0):
     return bytes([enc]) + mime + b"\x00" + b"\x03" + desc + term + img
 
 
+def uslt(ver, text):
+    """unsynchronised lyrics: UTF-16 with byte-order marks"""
+    body = b"\x01eng" + "\ufeff".encode("utf-16-le") + b"\x00\x00" + ("\ufeff" + text).encode("utf-16-le")
+    if ver == 2:
+        return b"ULT" + struct.pack(">I", len(body))[1:] + body
+    size = syncsafe(len(body)) if ver == 4 else struct.pack(">I", len(body))
+    return b"USLT" + size + b"\x00\x00" + body
+
+
 def id3_tag(kind, meta, img, png_img=None):
     ver = {"id3v22": 2, "id3v24-unsync": 4}.get(kind, 3)
-    ids = {2: ["TT2", "TP1", "TP2", "TAL", "TRK", "TYE"],
-           3: ["TIT2", "TPE1", "TPE2", "TALB", "TRCK", "TYER"],
-           4: ["TIT2", "TPE1", "TPE2", "TALB", "TRCK", "TDRC"]}[ver]
-    frames = b"".join(text_frame(ver, f, v) for f, v in zip(ids, meta))
+    ids = {2: ["TT2", "TP1", "TP2", "TAL", "TRK", "TYE", "TCO", "TCM"],
+           3: ["TIT2", "TPE1", "TPE2", "TALB", "TRCK", "TYER", "TCON", "TCOM"],
+           4: ["TIT2", "TPE1", "TPE2", "TALB", "TRCK", "TDRC", "TCON", "TCOM"]}[ver]
+    frames = b"".join(text_frame(ver, f, v) for f, v in zip(ids, meta) if v)
+    if meta[0] in LYRICS:
+        frames += uslt(ver, LYRICS[meta[0]])
     flags = 0
     if kind == "id3v22":
         body = b"\x00JPG\x03Cover\x00" + img
@@ -304,7 +325,9 @@ def main():
         for ti, title in enumerate(titles):
             secs = 9 + (ti * 3 + ai) % 5                      # short: auto-advance is tested
             freq = 196 * 2 ** (((ai * 5 + ti * 2) % 12) / 12)
-            meta = [title, artist, artist, album, "%d/%d" % (ti + 1, len(titles)), str(year)]
+            meta = [title, artist, artist, album, "%d/%d" % (ti + 1, len(titles)), str(year),
+                    GENRES.get(artist), COMPOSERS.get(artist)]
+            extra = {k: v for k, v in (("genre", meta[6]), ("composer", meta[7]), ("lyrics", LYRICS.get(title))) if v}
             made[(album, title)] = (secs, freq, meta)
             base = os.path.join(d, "%02d %s" % (ti + 1, title))
             if how == "flac":
@@ -313,6 +336,7 @@ def main():
                 f = FLAC(out)
                 f.update({"title": title, "artist": artist, "albumartist": artist, "album": album,
                           "tracknumber": str(ti + 1), "date": str(year)})
+                f.update(extra)
                 f.add_picture(picture_block(img, *im.size))
                 f.save()
             elif how in ("m4a", "m4a-exif", "m4a-png-jpeg") or synced:
@@ -326,6 +350,9 @@ def main():
                 f = MP4(out)
                 f.update({"\xa9nam": [title], "\xa9ART": [artist], "aART": [artist], "\xa9alb": [album],
                           "trkn": [(ti + 1, len(titles))], "\xa9day": [str(year)]})
+                for k, v in (("\xa9gen", meta[6]), ("\xa9wrt", meta[7]), ("\xa9lyr", LYRICS.get(title))):
+                    if v:
+                        f[k] = [v]
                 if how == "m4a":
                     f["covr"] = [MP4Cover(img, imageformat=MP4Cover.FORMAT_JPEG)]
                 elif how == "m4a-exif":
@@ -349,6 +376,7 @@ def main():
                 f = (OggOpus if opus else OggVorbis)(out)
                 f.update({"title": title, "artist": artist, "albumartist": artist, "album": album,
                           "tracknumber": str(ti + 1), "date": str(year)})
+                f.update(extra)
                 if how == "ogg-coverart":
                     f["coverart"] = [base64.b64encode(img).decode()]
                     f["coverartmime"] = ["image/jpeg"]
@@ -367,6 +395,8 @@ def main():
                 else:
                     tag = plain_tag(meta)
                 open(out, "wb").write(tag + audio)
+            if title in LRC:
+                open(base + ".lrc", "w").write(LRC[title])
             expected["tracks"] += 1
         expected["albums"].append({"artist": artist, "album": album, "how": how or "none",
                                    "tracks": titles, "cover": album not in NO_COVER, "index": ai})
@@ -421,6 +451,8 @@ def main():
         open(os.path.join(itdir, "OTGPlaylistInfo" + ("_%d" % k if k else "")), "wb").write(
             b"mhpo" + struct.pack("<4I", 0x14, 4, len(idx), 0) + struct.pack("<%dI" % len(idx), *idx))
     expected["otg"] = OTG
+    expected["genres"] = sorted(set(GENRES.values()), key=str.lower) + ["Unknown Genre"]
+    expected["composers"] = sorted(set(COMPOSERS.values()), key=str.lower) + ["Unknown Composer"]
     expected["road_trip"] = ROAD_TRIP
     pd = os.path.join(root, "Playlists")
     os.makedirs(pd, exist_ok=True)
@@ -438,7 +470,8 @@ def main():
 
 def plain_tag(meta):
     """ID3v2.3 with just the text frames"""
-    frames = b"".join(text_frame(3, f, v) for f, v in zip(["TIT2", "TPE1", "TPE2", "TALB", "TRCK", "TYER"], meta))
+    frames = b"".join(text_frame(3, f, v) for f, v in zip(["TIT2", "TPE1", "TPE2", "TALB", "TRCK", "TYER", "TCON", "TCOM"],
+                                                          meta) if v)
     frames += b"\x00" * 256
     return b"ID3\x03\x00\x00" + syncsafe(len(frames)) + frames
 

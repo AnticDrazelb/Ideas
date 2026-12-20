@@ -62,4 +62,11 @@ int         lib_playlist_delete(int p);
 int         lib_track_stars(int t);
 int         lib_rate(int t, int stars);
 void        lib_played(int t);
+
+/* Genres and composers, by name, with "Unknown" last; a genre's or
+ * composer's songs, by album (good until another's are asked for) */
+enum { CAT_GENRE, CAT_COMPOSER };
+int         lib_cats(int kind);
+const char *lib_cat(int kind, int i);
+const int  *lib_cat_songs(int kind, int i, int *n);
 #endif
