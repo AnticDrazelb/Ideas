@@ -1627,6 +1627,11 @@ def run(simdir, dbtool, lib, out, big=None):
         rep.check("and it stops when the music's paused", again and stopped, stopped and stopped.group(0))
         sim.key(MENU, gap=0.6)
 
+        # (afresh: the simulator's battery runs flat in 10 minutes, and 3.15's simulator, switched off
+        # flat, waits for a disk it never spins down)
+        sim.stop()
+        sim.start()
+        sim.launch()
         sim.back_home()
         sim.open("Albums")
         sim.open("Copper Sun")
