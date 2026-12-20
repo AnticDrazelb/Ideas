@@ -1638,8 +1638,14 @@ def run(simdir, dbtool, lib, out, big=None):
         off = sim.wait(r"^power off$", n, 3)
         gone = off and sim.exited(20)
         if off and not gone and sim.proc:                   # where it's stuck, for the log
-            bt = subprocess.run(["gdb", "-p", str(sim.proc.pid), "-batch", "-ex", "thread apply all bt 25"],
-                                capture_output=True, text=True, timeout=60).stdout
+            threads = ("python exec(\"n=int(gdb.parse_and_eval('sizeof(__thread_entries)/sizeof(__thread_entries[0])'))\\n"
+                       "for i in range(n):\\n t=gdb.parse_and_eval('__thread_entries[%d]'%i)\\n"
+                       " print(i, t['name'].string() if int(t['name']) else '-', int(t['state']), t['blocker'], t['tmo_tick'])\")")
+            gdb = ["gdb", "-p", str(sim.proc.pid), "-batch", "-ex", threads]
+            for v in ("'tagcache.c'::write_lock", "'tagcache.c'::read_lock", "'tagcache.c'::tc_stat.commit_step",
+                      "current_tick", "global_settings.fade_on_stop", "global_settings.crossfade"):
+                gdb += ["-ex", "p " + v]
+            bt = subprocess.run(gdb + ["-ex", "thread apply all bt 25"], capture_output=True, text=True, timeout=60).stdout
             open(os.path.join(sim.out, "switch-off-hang.txt"), "w").write(bt)
         rep.check("Switch Off switches off (as holding ⏯ does in Rockbox)",
                   gone and not sim.wait(r"^power off refused$", n, 0), off and off.group(0))
