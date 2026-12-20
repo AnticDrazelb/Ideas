@@ -66,7 +66,8 @@ src/
   ui.c        views, springs, the wheel, every screen
   assets.[ch] generated: Inter at 10/13/18/36 px + 18 icons, as 4-bit masks
   rt.c        memset/memcpy/memmove. That's the entire libc.
-  sim.c       the simulator platform: fictional catalogue, painted covers, fake clock
+  movie.[ch]  films: the file format, and decoding a frame (or seeking) from the platform's reads
+  sim.c       the simulator platform: fictional catalogue, painted covers, fake clock, a demo film
 rockbox/
   orbit_rb.c  the iPod platform, as a Rockbox plugin: wheel and buttons in, LCD out,
               the library from Rockbox's database, playback through Rockbox's
@@ -84,6 +85,10 @@ dist/
   orbit-rockbox-ipodnano2g.zip   Rockbox for the nano 2G with orbit.rock (see INSTALL.md)
 tools/
   mkassets.py rasterises the fonts and icons (Pillow + the Inter OTFs)
+  film.js     the film converter (picture encoder, subtitles, the sound copied out of an MP4)
+  film-shell.html  film.html, the converter page (film.js is inlined into it)
+  mkfilm.js   the same from the command line, with ffmpeg reading the film (for tests)
+  mkdemo.sh   the simulator's demo film, demo.orbf
   build.sh    assets → wasm → ARM940T compile check → index.html
   shell.html  the simulator page (the wasm is inlined into it)
   shots.js    Playwright: drives every screen, saves the LCD at 3×
@@ -121,13 +126,15 @@ node tools/coretest.js           # after build.sh
 
 **On the iPod** (the real plugin, built with Rockbox's toolchain; the drawing code
 at `-O2`, the screens' logic and the Rockbox side at `-Os`): `orbit.rock` takes
-132 KB of code, fonts and EQ curves and 87 KB of static RAM, 219 KB of the 512 KB
-plugin buffer in all (214 KB for Rockbox 3.15). The device build uses 64 px covers, no second backdrop (Now Playing fades in
+165 KB of code, fonts and EQ curves and 136 KB of static RAM, 302 KB of the 512 KB
+plugin buffer in all (295 KB for Rockbox 3.15; the packaging refuses a build over
+304 KB, and the simulator tests run with only what's left past that). The device build uses 64 px covers, no second backdrop (Now Playing fades in
 from black instead of crossfading), 8 half-size covers in RAM, and draws each frame
 straight into Rockbox's own frame buffer rather than keeping a copy of the screen.
-The rest of the buffer holds the library (about 2,000 songs; 1,900 on 3.15, which
-also keeps ORBIT's own copy of the queue), ten 64 px covers and the JPEG decoder's
-workspace, which deleting songs borrows while it works.
+The rest of the buffer holds the library (about 1,150 songs, more than a full
+4 GB nano holds; 1,050 on 3.15, which also keeps ORBIT's own copy of the queue),
+six 64 px covers and the JPEG decoder's workspace, which deleting songs, and a
+film's picture, borrow while they work.
 
 The core on its own, measured from the ARM940T compile check (`armv4t`, `-Os`; KB = 1024
 bytes) with the simulator's settings:
@@ -190,6 +197,12 @@ measured on hardware.
     Genres, Composers, Audiobooks (by book, kept out of shuffling), Shuffle
     Albums, and albums of any length
   - lyrics: timed (`.lrc`, the line being sung lit and followed) or plain
+  - films: ORBIT's own film format (`src/movie.h`: 4×4 blocks of one, two or
+    four colours, keyframes every 2 s, subtitles), decoded in step with the
+    film's sound, which Rockbox plays; pause, skip, rewind and fast-forward
+    with the picture moving, subtitles, and your place kept. `film.html`
+    converts films on a Mac in the browser (`tools/film.js`: the encoder, and
+    the film's AAC sound copied out into an `.m4a` untouched)
   - options on hold ⏯: Play Next and Add to Up Next (in iPhone order: Play Next
     goes first, Up Next after everything queued), Add to Playlist, the Up Next
     list itself (pick, remove, clear), Go to Album or Artist, Delete a song, an
@@ -236,7 +249,7 @@ measured on hardware.
     behaviour on each, and an installer that reads which one the iPod runs
 - Automated tests in Rockbox's own nano 2G simulator, which is real Rockbox
   firmware compiled for a PC (`rockbox/test/`), on 3.15, 4.0, the development
-  build and the 17 December 2026 daily build, 138 checks each (134 on 3.15):
+  build and the 17 December 2026 daily build, 141 checks each (136 on 3.15):
   - the library, every way a cover can be stored (checked pixel by pixel),
     iTunes artwork, playback, seeking, shuffle, repeat, volume, the end of an
     album, leaving and re-entering, resuming after power-off, booting straight

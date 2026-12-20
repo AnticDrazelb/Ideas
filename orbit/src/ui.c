@@ -14,6 +14,7 @@
 #include "plat.h"
 #include "art.h"
 #include "smart.h"
+#include "movie.h"
 #define ORBIT_EQ_UI
 #include "eqpresets.h"
 
@@ -50,7 +51,7 @@ static int light;
 
 /* the screens; from V_OPTIONS on they're sheets, brought up over the others */
 enum { V_HOME, V_ARTISTS, V_ALBUMS, V_TRACKS, V_SONGS, V_PLAYLISTS, V_PLAYLIST, V_SETTINGS,
-       V_ABOUT, V_EQ, V_CATS, V_RESULTS,
+       V_ABOUT, V_EQ, V_CATS, V_RESULTS, V_MOVIES,
        V_OPTIONS, V_SLEEP, V_RATE, V_CONFIRM, V_DUPES, V_ADDTO, V_NAME, V_UPNEXT, V_LYRICS };
 /* what the options act on */
 enum { T_NONE, T_SONG, T_ALBUM, T_ARTIST, T_PLAYLIST };
@@ -61,8 +62,8 @@ enum { S_SHUFFLE, S_REPEAT, S_CROSSFADE, S_SOUNDCHECK, S_EQ, S_SPEAKER, S_LIGHT,
        S_AUTOSTART, S_DUPES };
 #define MAXSET 14
 /* the home screen's rows */
-enum { H_PLAYLISTS, H_ARTISTS, H_ALBUMS, H_SONGS, H_GENRES, H_COMPOSERS, H_BOOKS, H_SEARCH, H_SHUFFLE,
-       H_SHUFFLE_AL, H_SETTINGS, H_ABOUT };
+enum { H_PLAYLISTS, H_ARTISTS, H_ALBUMS, H_SONGS, H_GENRES, H_COMPOSERS, H_BOOKS, H_MOVIES, H_SEARCH,
+       H_SHUFFLE, H_SHUFFLE_AL, H_SETTINGS, H_ABOUT };
 /* what a name is being typed for */
 enum { N_NEW, N_NEW_ADD, N_RENAME, N_SEARCH };
 
@@ -245,13 +246,14 @@ static const struct { const char *label; int icon; uint32_t tile; } home_items[]
     { "Genres", I_GENRE, RGB(0, 168, 176) },
     { "Composers", I_COMPOSER, RGB(196, 120, 64) },
     { "Audiobooks", I_BOOK, RGB(232, 108, 44) },
+    { "Movies", I_FILM, RGB(214, 52, 68) },
     { "Search", I_SEARCH, RGB(232, 176, 0) },
     { "Shuffle All", I_SHUFFLE, RGB(102, 90, 238) },
     { "Shuffle Albums", I_SHUFFLE, RGB(168, 84, 228) },
     { "Settings", I_SETTINGS, RGB(120, 124, 138) },
     { "About", I_INFO, RGB(38, 138, 255) },
 };
-#define HOME_N 12
+#define HOME_N 13
 #define CARD_H 44
 
 static int has_card(const view_t *v) { return v->kind == V_HOME && v->had_card; }
@@ -287,6 +289,7 @@ static int row_top(const view_t *v, int i)
 static int total_h(const view_t *v) { return v->n ? row_top(v, v->n - 1) + row_hh(v, v->n - 1) + 8 : 0; }
 
 static int setting_on(int code);
+static void film_open(int i);
 
 static void retarget(view_t *v)
 {
@@ -386,7 +389,7 @@ static int is_cat(int h) { return h <= -1000; }
 static int is_smart(int h) { return h < 0 && h > -1000; }
 static int cat_kind(int h) { return (-1000 - h) % 3; }
 static int cat_i(int h) { return (-1000 - h) / 3; }
-static int books[ORBIT_MAX_ALBUMS], n_books = -1;   /* albums that are audiobooks; found when first asked */
+static int16_t books[ORBIT_MAX_ALBUMS]; static int n_books = -1;   /* albums that are audiobooks; found when first asked */
 static int book_songs[512];
 static int cats_n(int kind)
 {
@@ -396,7 +399,7 @@ static int cats_n(int kind)
         for (int al = 0; al < lib_albums() && n_books < ORBIT_MAX_ALBUMS; al++) {
             int k = lib_album_tracks(al, book_songs, 512), b = 0;
             for (int j = 0; j < k && !b; j++) b = lib_track_book(book_songs[j]);
-            if (b) books[n_books++] = al;
+            if (b) books[n_books++] = (int16_t)al;
         }
     }
     return n_books;
@@ -610,6 +613,7 @@ static void fill_view(view_t *v)
         }
         break;
     case V_CATS:     v->n = cats_n(arg); v->title = home_items[H_GENRES + arg].label; break;
+    case V_MOVIES:   v->n = plat_movies(); v->title = "Movies"; break;
     case V_RESULTS: {
         for (int a = 0; a < lib_artists() && n < MAXIDS; a++) if (word_match(lib_artist(a), query)) v->ids[n++] = (int16_t)a;
         v->cnt = n;
@@ -1281,16 +1285,22 @@ static void activate(view_t *v)
         case H_GENRES:    push(V_CATS, CAT_GENRE); break;
         case H_COMPOSERS: push(V_CATS, CAT_COMPOSER); break;
         case H_BOOKS:     push(V_CATS, CAT_BOOK); break;
+        case H_MOVIES:    push(V_MOVIES, 0); break;
         case H_SEARCH:    name_start(N_SEARCH, T_NONE, -1); break;
         case H_SHUFFLE_AL: shuffle_albums(); break;
         case H_SHUFFLE: {
             if (!n_titles) return;
-            static int songs[ORBIT_MAX_TRACKS];         /* (audiobooks left out, as on any iPod) */
-            int n = 0;
-            for (int j = 0; j < n_titles; j++) if (!lib_track_book(all_by_title[j])) songs[n++] = all_by_title[j];
+            /* audiobooks left out, as on any iPod: moved to the end for a
+             * moment (the order's shuffled anyway), then sorted back */
+            int n = n_titles;
+            for (int j = 0; j < n; ) {
+                if (!lib_track_book(all_by_title[j])) { j++; continue; }
+                int x = all_by_title[j]; all_by_title[j] = all_by_title[--n]; all_by_title[n] = x;
+            }
+            if (n) player_play_shuffled(all_by_title, n);
+            if (n < n_titles) sort_titles();
             if (!n) return;
             char m[40]; char *d = cat(m, "Shuffling "); d = num(d, n); cat(d, " songs");
-            player_play_shuffled(songs, n);
             toast(I_SHUFFLE, m);
             open_np();
             break;
@@ -1321,6 +1331,7 @@ static void activate(view_t *v)
         if (lyr_synced && lyr_ms[v->sel] >= 0 && player_track() == v->arg) { player_seek((uint32_t)lyr_ms[v->sel]); S.clicked = 1; }
         return;
     case V_SONGS:    play_all(v->sel); open_np(); return;
+    case V_MOVIES:   film_open(v->sel); return;
     case V_PLAYLISTS:
         if (v->sel == 0) name_start(N_NEW, T_NONE, -1);
         else push(V_PLAYLIST, pl_at(v->sel));
@@ -1386,6 +1397,7 @@ static const char *row_name(view_t *v, int i)
 {
     if (v->kind == V_SONGS) return lib_track(all_by_title[i]);
     if (v->kind == V_CATS) return cat_name(v->arg, i);
+    if (v->kind == V_MOVIES) return plat_movie_name(i);
     if (v->kind == V_ARTISTS) return lib_artist(i);
     if (v->kind == V_PLAYLISTS && i > 0) return pl_name(pl_at(i));
     return 0;
@@ -1534,9 +1546,10 @@ static void draw_row(view_t *v, int i, int y, int h, int t)
         icon(home_items[k].icon, 12, y + 5, WHITE, 256);
         text(&f_body, 34, y + 15, home_items[k].label, c1, 256);
         if (k != H_SHUFFLE && k != H_SHUFFLE_AL) icon(I_CHEVRON, LCD_W - 18, y + 7, c3, 256);
-        if (k <= H_BOOKS) {
+        if (k <= H_MOVIES) {
             num(buf, k == H_PLAYLISTS ? lib_playlists() + SMART_N : k == H_ARTISTS ? lib_artists()
-                   : k == H_ALBUMS ? lib_albums() : k == H_SONGS ? lib_tracks() : cats_n(k - H_GENRES));
+                   : k == H_ALBUMS ? lib_albums() : k == H_SONGS ? lib_tracks() : k == H_MOVIES ? plat_movies()
+                   : cats_n(k - H_GENRES));
             text_right(&f_small, LCD_W - 24, y + 15, buf, c3, 256);
         }
         return;
@@ -1546,6 +1559,20 @@ static void draw_row(view_t *v, int i, int y, int h, int t)
         else text_fit(&f_body, 14, y + 15, lib_artist(i), 136, c1, 256);
         icon(I_CHEVRON, LCD_W - 18, y + 7, c3, 256);
         return;
+    case V_MOVIES: {
+        uint32_t at = plat_movie_saved(i);
+        int tw = 136;
+        if (at) {
+            char *d = mmss(buf, at);
+            (void)d;
+            tw -= text_w(&f_small, buf) + 6;
+            text_right(&f_small, LCD_W - 24, y + 15, buf, c3, 256);
+        }
+        if (sel) marquee(&f_body, 14, y + 15, tw, plat_movie_name(i), c1, 256, v->sel_t);
+        else text_fit(&f_body, 14, y + 15, plat_movie_name(i), tw, c1, 256);
+        icon(I_FILM, LCD_W - 18, y + 5, c3, 256);
+        return;
+    }
     case V_CATS:
         if (sel) marquee(&f_body, 14, y + 15, 136, cat_name(v->arg, i), c1, 256, v->sel_t);
         else text_fit(&f_body, 14, y + 15, cat_name(v->arg, i), 136, c1, 256);
@@ -1888,7 +1915,9 @@ static void draw_list(view_t *v)
         int y = MAX(70, y0 + header_h(v) + 30);
         text_center(&f_body, LCD_W / 2, y, v->kind == V_UPNEXT ? "Nothing up next" : v->kind == V_RESULTS ? "No matches"
                     : v->kind == V_LYRICS ? "No words for this song" : v->kind == V_CATS && v->arg == CAT_BOOK
-                    ? "No audiobooks" : "Nothing here yet", 160, TXT3, 256);
+                    ? "No audiobooks" : v->kind == V_MOVIES ? "No movies" : "Nothing here yet", 160, TXT3, 256);
+        if (v->kind == V_MOVIES)
+            text_center(&f_small, LCD_W / 2, y + 16, "Make them with film.html on a Mac", 160, TXT3, 256);
         if (v->kind == V_CATS && v->arg == CAT_BOOK)
             text_center(&f_small, LCD_W / 2, y + 16, "Those iTunes syncs show here", 160, TXT3, 256);
         if (v->kind == V_PLAYLIST && pl_own(v->arg))
@@ -2217,6 +2246,225 @@ static void scrub_end(int commit)
     set(&S.scrubv, 0);
 }
 
+/* ---------------------------------------------------------------- films
+ * A film fills the screen. ⏯ pauses it; ⏮ ⏭ go back 10 s and on 30 s, or
+ * held, rewind and fast-forward with the picture moving; the wheel is the
+ * volume, or after the centre button, the place in the film (the centre
+ * again, or a pause, goes there). MENU stops, keeping your place for next
+ * time. Any of them brings up the film's name and where it's got to. */
+static struct {
+    int on, i, paused, scrub, scrub_moved, seeking, hold_btn, acc, lost;
+    uint32_t len, ms, scrub_ms, scrub_t, ui_t, vol_t, hold_t0, seek_ms, save_t, pend, pend_t;
+} F;
+
+static char *hmmss(char *d, uint32_t ms)
+{
+    uint32_t h = ms / 3600000;
+    if (!h) return mmss(d, ms);
+    d = num(d, (int)h); *d++ = ':';
+    ms %= 3600000;
+    if (ms < 600000) *d++ = '0';
+    return mmss(d, ms);
+}
+
+static uint32_t film_sound_at(uint32_t ms) { int32_t s = (int32_t)ms - mv_delay(); return s > 0 ? (uint32_t)s : 0; }
+
+static void film_open(int i)
+{
+    int size = 0;
+    void *mem = plat_movie_mem(&size);
+    if (!mem || plat_movie_open(i) || mv_open(mem, size)) {
+        plat_movie_close();
+        toast(I_FILM, "This film can't be played");
+        return;
+    }
+    { unsigned char *p = (unsigned char *)&F; for (unsigned k = 0; k < sizeof F; k++) p[k] = 0; }
+    F.on = 1; F.i = i; F.len = mv_len();
+    uint32_t at = plat_movie_saved(i);
+    if (at + MIN(5000u, F.len / 20) >= F.len) at = 0;
+    F.ms = at; F.ui_t = S.now; F.save_t = S.now;
+    if (at) { F.pend = at; F.pend_t = S.now; }
+    mv_show(mv_frame_at(at));
+    plat_movie_start(film_sound_at(at));
+    seek_cancel(); S.play_down = 0; S.scrub = 0;
+}
+
+static void film_close(int finished)
+{
+    plat_movie_save(F.i, finished || F.ms + MIN(10000u, F.len / 20) >= F.len ? 0 : F.ms);   /* seen to the end: from the start next time */
+    plat_movie_close();
+    F.on = 0;
+    if (top()->kind == V_MOVIES) fill_view(top());
+}
+
+static void film_jump(uint32_t ms)
+{
+    if (ms + 1000 > F.len) ms = F.len > 1000 ? F.len - 1000 : 0;
+    if (plat_movie_seek(film_sound_at(ms))) { toast(I_FILM, "This Rockbox can't skip in films"); return; }
+    F.ms = F.pend = ms; F.pend_t = S.now;
+}
+
+static void film_scrub_end(int go)
+{
+    if (go && F.scrub_moved) film_jump(F.scrub_ms);
+    F.scrub = F.scrub_moved = 0;
+}
+
+static void film_button(int btn, int down)
+{
+    F.ui_t = S.now;
+    if (btn == BTN_NEXT || btn == BTN_PREV) {
+        if (down) { if (F.scrub) film_scrub_end(0); F.hold_btn = btn; F.hold_t0 = S.now; return; }
+        if (btn != F.hold_btn) return;
+        F.hold_btn = 0;
+        if (F.seeking) { F.seeking = 0; film_jump(F.seek_ms); }
+        else film_jump(btn == BTN_NEXT ? F.ms + 30000 : F.ms > 10000 ? F.ms - 10000 : 0);
+        S.clicked = 1;
+        return;
+    }
+    if (!down) return;
+    switch (btn) {
+    case BTN_PLAY:
+        if (F.scrub) film_scrub_end(1);
+        F.paused = !F.paused;
+        plat_movie_pause(F.paused);
+        break;
+    case BTN_MENU:
+        if (F.seeking) { F.seeking = 0; F.hold_btn = 0; }
+        else if (F.scrub) film_scrub_end(0);
+        else film_close(0);
+        break;
+    case BTN_SELECT:
+        if (F.scrub) film_scrub_end(1);
+        else { F.scrub = 1; F.scrub_moved = 0; F.scrub_ms = F.ms; F.scrub_t = S.now; F.acc = 0; }
+        break;
+    }
+}
+
+static void film_wheel(int touch, int keys)
+{
+    int notches = keys / DETENT + (keys % DETENT ? (keys > 0 ? 1 : -1) : 0);
+    F.acc += touch;
+    if (F.acc >= NOTCH || F.acc <= -NOTCH) { notches += F.acc / NOTCH; F.acc = 0; }
+    if (!notches) return;
+    F.ui_t = S.now;
+    if (F.scrub) {
+        int step = (int)CLAMP(F.len / 120, 5000u, 60000u);
+        int mult = S.vel > 150 ? MIN(256 * 6, 256 + (S.vel - 150) * 3) : 256;
+        int ms = (int)F.scrub_ms + notches * (step * mult >> 8);
+        F.scrub_ms = (uint32_t)CLAMP(ms, 0, (int)F.len - 1000);
+        F.scrub_moved = 1; F.scrub_t = S.now;
+        S.clicked = 1;
+        return;
+    }
+    int before = player_volume();
+    player_volume_step(notches);
+    if (player_volume() != before) S.clicked = 1;
+    F.vol_t = S.now;
+}
+
+/* the words, over the picture's foot or under it, split to fit */
+static void film_subtitle(const char *s, int pic_bottom, int bar)
+{
+    static char lines[4][96];
+    int n = 0;
+    while (*s && n < 4) {
+        const char *e = s;
+        while (*e && *e != '\n') e++;
+        /* as many words as fit */
+        while (s < e && n < 4) {
+            const char *cut = e, *sp = 0;
+            for (;;) {
+                int len = (int)(cut - s);
+                if (len > 95) len = 95;
+                for (int q = 0; q < len; q++) lines[n][q] = s[q];
+                lines[n][len] = 0;
+                if (text_w(&f_small, lines[n]) <= LCD_W - 8 || cut == s) break;
+                sp = 0;
+                for (const char *q = s; q < cut - 1; q++) if (*q == ' ') sp = q;
+                if (!sp) break;
+                cut = sp;
+            }
+            n++;
+            s = cut;
+            while (s < e && *s == ' ') s++;
+        }
+        s = *e ? e + 1 : e;
+    }
+    if (!n) return;
+    int lh = 12, below = LCD_H - pic_bottom - (bar ? 26 : 0);
+    int y = below >= n * lh + 4 ? LCD_H - below + 2 : LCD_H - (bar ? 26 : 0) - n * lh - 3;
+    for (int k = 0; k < n; k++, y += lh) {
+        int w = text_w(&f_small, lines[k]);
+        int x = (LCD_W - w) / 2;
+        blend(x - 3, y, w + 6, lh, 0, 150);
+        text(&f_small, x, y + 9, lines[k], WHITE, 256);
+    }
+}
+
+static void film_frame(int dt)
+{
+    int32_t s = plat_movie_ms();
+    if (s == -2) { film_close(1); return; }
+    if (s >= 0) {
+        int32_t at = s + mv_delay();
+        uint32_t ms = at > 0 ? (uint32_t)at : 0;
+        /* after a jump, the sound takes a moment to get there */
+        if (F.pend && (ms + 700 >= F.pend && ms <= F.pend + 3000)) F.pend = 0;
+        if (F.pend && S.now - F.pend_t > 6000) F.pend = 0;
+        if (!F.pend) F.ms = MIN(ms, F.len);
+    }
+    if (F.hold_btn && !F.seeking && S.now - F.hold_t0 > SEEK_HOLD) { F.seeking = 1; F.seek_ms = F.ms; }
+    if (F.seeking) {
+        int ms = (int)(S.now - F.hold_t0), rate = ms < 2500 ? 8 : 32;
+        int to = (int)F.seek_ms + dt * rate * (F.hold_btn == BTN_NEXT ? 1 : -1);
+        F.seek_ms = (uint32_t)CLAMP(to, 0, (int)F.len - 1000);
+        F.ui_t = S.now;
+    }
+    if (F.scrub && S.now - F.scrub_t > 3000) film_scrub_end(1);
+    if (S.now - F.save_t > 30000) { F.save_t = S.now; plat_movie_save(F.i, F.ms); }
+    int moving = F.seeking || (F.scrub && F.scrub_moved);
+    uint32_t show = F.seeking ? F.seek_ms : F.scrub && F.scrub_moved ? F.scrub_ms : F.ms;
+    mv_show(mv_frame_at(show));
+
+    /* the picture */
+    int w = mv_w(), h = mv_h(), x = (LCD_W - w) / 2, y = (LCD_H - h) / 2;
+    fill(0, 0, LCD_W, LCD_H, 0);
+    image(mv_pixels(), w, h, x, y, 0, 256);
+    /* what it is and where it's got to */
+    int ui = F.paused || F.scrub || F.seeking || S.now - F.ui_t < 3000;
+    if (!moving) { const char *sub = mv_sub(show); if (sub) film_subtitle(sub, y + h, ui); }
+    if (ui) {
+        vgrad(0, 0, LCD_W, 26, 0, 0, 0);
+        blend(0, 0, LCD_W, 22, 0, 150);
+        text_fit(&f_small, 8, 14, plat_movie_name(F.i), LCD_W - 16, WHITE, 256);
+        blend(0, LCD_H - 26, LCD_W, 26, 0, 170);
+        char a[16], b[20];
+        hmmss(a, show);
+        b[0] = '-'; hmmss(b + 1, F.len > show ? F.len - show : 0);
+        text(&f_small, 8, LCD_H - 5, a, DTXT, 256);
+        text_right(&f_small, LCD_W - 8, LCD_H - 5, b, DTXT, 256);
+        int bx = 8, bw = LCD_W - 16, by = LCD_H - 20;
+        int pos = F.len ? frac(bw, show, F.len) : 0;
+        rrect(bx, by, bw, 3, 1, RGB(90, 90, 100), 256);
+        rrect(bx, by, MAX(3, pos), 3, 1, moving ? S.accent : WHITE, 256);
+        if (F.scrub || F.seeking) rrect(bx + pos - 3, by - 2, 7, 7, 3, WHITE, 256);
+        if (F.paused && !moving) {
+            rrect(LCD_W / 2 - 16, LCD_H / 2 - 16, 32, 32, 16, 0, 150);
+            icon(I_PAUSE_L, LCD_W / 2 - 6, LCD_H / 2 - 7, WHITE, 256);
+        }
+    }
+    if (S.now - F.vol_t < 1500) {
+        int vw = 100, vx = (LCD_W - vw) / 2, vy = LCD_H / 2 - 9;
+        rrect(vx - 22, vy - 6, vw + 30, 16, 8, 0, 170);
+        icon(I_VOLUME, vx - 17, vy - 3, WHITE, 256);
+        rrect(vx, vy, vw, 4, 2, RGB(90, 90, 100), 256);
+        rrect(vx, vy, MAX(4, vw * player_volume() / 100), 4, 2, WHITE, 256);
+    }
+    if (S.hold && (S.now - S.hold_t < 1500 || S.now - S.btn_t < 1500))
+        icon(I_LOCK, LCD_W - 18, 4, WHITE, 230);
+}
+
 /* The buttons, the same everywhere:
  *   MENU      back (hold it: leave ORBIT)
  *   ⏮ ⏭       in lists: back, and open (the centre button's switch is the
@@ -2239,6 +2487,7 @@ void orbit_button(int btn, int down)
     if (down) S.buttons |= btn; else S.buttons &= ~btn;
     S.btn_t = S.now;
     if (S.hold) { if (down) held(); seek_cancel(); S.play_down = 0; return; }
+    if (F.on) { film_button(btn, down); return; }
     int np = S.np_open;
     if (btn == BTN_PLAY) {
         /* acts when let go: a tap plays or pauses; held, the options came up */
@@ -2389,6 +2638,11 @@ const char *orbit_where(void)
     case V_DUPES:    label = sel ? lib_track(picked_at(sel - 1)) : "Delete"; break;
     default:         label = row_name(v, sel); if (!label) label = ""; break;
     }
+    if (F.on) {                     /* a film: where it is, in seconds */
+        char *d = cat(buf, "Film|"); d = num(d, (int)(F.ms / 1000));
+        d = cat(d, "|"); d = catn(d, plat_movie_name(F.i)); cat(d, F.paused ? "|3" : "|2");   /* (2 playing, 3 paused) */
+        return buf;
+    }
     char *d = catn(buf, v->title ? v->title : ""); d = cat(d, "|"); d = num(d, sel);
     d = cat(d, "|"); d = catn(d, label); d = cat(d, S.np_open ? "|1" : "|0");
     return buf;
@@ -2485,7 +2739,8 @@ void orbit_frame(uint32_t now)
     if (S.buttons || S.now - S.btn_t < QUIET) { w = 0; S.np_acc = 0; top()->acc = 0; }
     if ((w || k) && held()) w = k = 0;
     if (w || k) {
-        if (S.np_open) np_wheel(w, k);
+        if (F.on) film_wheel(w, k);
+        else if (S.np_open) np_wheel(w, k);
         else { finish_pop(); list_wheel(top(), w + k); }
     }
     if (S.lifted) {                    /* a finger let go: part-turns don't carry over */
@@ -2565,6 +2820,10 @@ void orbit_frame(uint32_t now)
 
     /* draw */
     gfx_reset();
+    if (F.on) {
+        film_frame(dt);
+        if (F.on) { draw_overlays(); return; }
+    }
     int npp = UNQ8(S.np.x);
     ensure_backdrop(npp > 0);
     if (npp < 256) {

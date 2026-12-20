@@ -78,7 +78,7 @@ class Sim:
 
     # ------------------------------------------------------------ the disk
     def prepare(self, music, dbtool):
-        for top in ("Music", "iPod_Control", "Playlists"):
+        for top in ("Music", "iPod_Control", "Playlists", "Movies"):
             shutil.rmtree(os.path.join(self.disk, top), ignore_errors=True)
             if os.path.isdir(os.path.join(music, top)):
                 shutil.copytree(os.path.join(music, top), os.path.join(self.disk, top))
@@ -1376,6 +1376,35 @@ def run(simdir, dbtool, lib, out, big=None):
         sim.act(PLAY, r"^toggle playing=0")             # (no more plays counted from here)
         sim.key(MENU, gap=0.6)
         sim.back_home()
+        # a film, with the music paused: its picture follows its sound, which
+        # plays in the music's place
+        sim.open("Movies")
+        fl = sim.labels()
+        n = sim.open(exp["films"][0])
+        kept = sim.wait(r"^film music kept=(\d) at=(\d+)", n, 10)
+        sim.wait(r"^ui Film\|", n, 10)
+        time.sleep(4)
+        fw = sim.where()
+        sim.lcd("45-film")
+        rep.check("Movies: a film plays, its picture in step with its sound, the music kept",
+                  fl == exp["films"] and kept and kept.group(1) == "1" and fw and fw[0] == "Film" and 2 <= fw[1] <= 8,
+                  "%s %s %s" % (fl, kept and kept.group(0), fw))
+        if api_no >= 273:                   # (3.15 stops an .m4a it's asked to seek in)
+            sim.key(NEXT, gap=2.5)
+            fj = sim.where()
+            rep.check("⏭ in a film: 30 s on, picture and sound", fj and fj[0] == "Film" and fw and fj[1] >= fw[1] + 28,
+                      "%s -> %s" % (fw, fj))
+        n = sim.mark()
+        sim.key(MENU, gap=1.0)
+        back = sim.wait(r"^film music back n=(\d+) at=(\d+)", n, 10)
+        time.sleep(0.5)
+        wb = sim.where()
+        saved = open(os.path.join(sim.rbdir, "orbit", "films.txt")).read() if os.path.exists(os.path.join(sim.rbdir, "orbit", "films.txt")) else ""
+        rep.check("MENU leaves the film, its place kept, and the music back where it was",
+                  back and kept and back.group(2) == kept.group(2) and int(back.group(1)) >= 1 and wb and wb[0] == "Movies"
+                  and (api_no < 273 or exp["films"][0] in saved),
+                  "%s %s %r" % (back and back.group(0), wb, saved))
+        sim.back_home()
 
         songs0, lists0 = itdb_dump(lib, sim.disk)        # as they are now: plays have been counted
         pc_now = open(os.path.join(itunes, "Play Counts"), "rb").read()
@@ -1796,12 +1825,12 @@ def run(simdir, dbtool, lib, out, big=None):
             m = sim.wait(r"^lib tracks=(\d+) albums=(\d+) artists=(\d+) truncated=(\d)", 0, 60)
             mx = sim.last(r"^start api=\d+ maxtrk=(\d+)")
             rep.check("a huge library loads as much as fits, and says so",
-                      m and m.group(4) == "1" and int(m.group(1)) > 1500, "%s, room for %s"
+                      m and m.group(4) == "1" and int(m.group(1)) > 1000, "%s, room for %s"
                       % (m and m.group(0), mx and mx.group(1)))
             sim.calibrate()
             n = sim.open("Shuffle All")
             m = sim.wait(r"^now track=\d+ pos=(-?\d+) count=(\d+) title=(.*)$", n, 60)
-            rep.check("shuffle all of it", m and m.group(1) == "0" and int(m.group(2)) > 1500, m and m.group(0))
+            rep.check("shuffle all of it", m and m.group(1) == "0" and int(m.group(2)) > 1000, m and m.group(0))
             sim.lcd("14-big-library")
             sim.hold(MENU, 1.6)
     except Fail as e:

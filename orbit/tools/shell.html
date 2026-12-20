@@ -148,6 +148,7 @@
 
 <script>
 const WASM_B64 = "__WASM__";
+const FILM_B64 = "__FILM__";            /* the demo film, tools/demo.orbf */
 
 const BODIES = [
   ['#c9ccd1', '#a9adb4'], ['#2a2b2f', '#18191b'], ['#e98aa9', '#c96a8a'],
@@ -175,6 +176,9 @@ const BODIES = [
 
   const { instance } = await WebAssembly.instantiate(bytes, { env: { js_click: click } });
   const X = instance.exports;
+  const film = Uint8Array.from(atob(FILM_B64), c => c.charCodeAt(0));
+  new Uint8Array(X.memory.buffer, X.sim_film_buf(), film.length).set(film);
+  X.sim_film_set(film.length);
   if (/[?&]dupes\b/.test(location.search)) X.sim_init_with(1); else X.sim_init();
 
   const lcd = document.getElementById('lcd'), out = lcd.getContext('2d');

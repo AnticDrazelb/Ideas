@@ -102,7 +102,7 @@ const BTN = { MENU: 1, PLAY: 2, PREV: 4, NEXT: 8, SELECT: 16, HOLD: 32 };
   press(BTN.NEXT); run(500);
   check('which opens Now Playing', where().np === 1, JSON.stringify(where()));
   press(BTN.MENU); run(500);
-  X.sim_wheel_step(4 * 9); run(500);
+  X.sim_wheel_step(4 * 10); run(500);
   check('Shuffle All is on the home screen', where().label === 'Shuffle All', JSON.stringify(where()));
   press(BTN.NEXT); run(300);
   check('and opens Now Playing at once', where().np === 1, JSON.stringify(where()));
@@ -295,6 +295,9 @@ const BTN = { MENU: 1, PLAY: 2, PREV: 4, NEXT: 8, SELECT: 16, HOLD: 32 };
     const go = (label, dir = 4) => { for (let i = 0; i < 100 && w3().label !== label; i++) { Z.sim_wheel_step(dir); t += 40; Z.sim_frame(t); r3(160); } return w3().label === label; };
     const hold = () => p3(BTN.PLAY, 700);
     const json = () => JSON.stringify(w3());
+    const film = fs.readFileSync(path.join(__dirname, 'demo.orbf'));
+    new Uint8Array(Z.memory.buffer, Z.sim_film_buf(), film.length).set(film);
+    Z.sim_film_set(film.length);
     Z.sim_init(); r3(500);
 
     // the list
@@ -533,6 +536,38 @@ const BTN = { MENU: 1, PLAY: 2, PREV: 4, NEXT: 8, SELECT: 16, HOLD: 32 };
     home(); go('Shuffle All'); p3(BTN.NEXT); r3(800);
     check('Shuffle All leaves audiobooks out', Z.sim_queue() === Z.sim_tracks() - 6, `${Z.sim_queue()} of ${Z.sim_tracks()}`);
     p3(BTN.MENU); r3(500);
+
+    // films
+    {
+      const fw = () => { const [view, sec, name, st] = s3(Z.sim_where()).split('|'); return { view, sec: +sec, name, st }; };
+      const fbZ = () => new Uint16Array(Z.memory.buffer, Z.sim_fb(), 176 * 132);
+      const lit = (y0, y1) => { const f = fbZ(); let n = 0; for (let i = y0 * 176; i < y1 * 176; i++) if (f[i]) n++; return n; };
+      const white = (y0, y1) => { const f = fbZ(); let n = 0; for (let i = y0 * 176; i < y1 * 176; i++) if (f[i] === 0xffff) n++; return n; };
+      home(); go('Movies'); p3(BTN.NEXT); r3(600);
+      check('Movies lists the films', w3().view === 'Movies' && w3().label === 'Mandelbrot Dive', json());
+      p3(BTN.NEXT); r3(2600);
+      let f = fw();
+      check('a film plays, full screen', f.view === 'Film' && f.sec >= 2 && f.st === '2' && lit(20, 112) > 176 * 80, `${JSON.stringify(f)} ${lit(20, 112)}`);
+      r3(1600);                                   // 4.5 s: no words now, and the name and the bar gone
+      const quiet = white(100, 132);
+      r3(1700);                                   // 6.2 s: two lines of words
+      const words = white(100, 132);
+      check('with its subtitles, when they come', quiet < 20 && words > 60, `${quiet} then ${words}`);
+      p3(BTN.PLAY); const at = fw().sec; r3(2000);
+      check('⏯ pauses the film', fw().st === '3' && fw().sec === at, JSON.stringify(fw()));
+      p3(BTN.PLAY); p3(BTN.PREV); r3(100);
+      check('⏮ goes back 10 s', fw().sec <= 1, JSON.stringify(fw()));
+      Z.sim_button(BTN.NEXT, 1); r3(1100); Z.sim_button(BTN.NEXT, 0); r3(300);
+      f = fw();
+      check('holding ⏭ fast-forwards', f.sec >= 4 && f.sec <= 9, JSON.stringify(f));
+      p3(BTN.MENU); r3(600);
+      const saved = Z.sim_film_saved();
+      check('MENU stops it, keeping the place', w3().view === 'Movies' && Math.abs(saved / 1000 - f.sec) <= 2, `${json()} saved=${saved}`);
+      p3(BTN.NEXT); r3(400);
+      check('and it carries on from there', fw().view === 'Film' && fw().sec >= Math.floor(saved / 1000), JSON.stringify(fw()));
+      r3(9000);
+      check('at the end, back to the list, from the start next time', w3().view === 'Movies' && Z.sim_film_saved() === 0, `${json()} ${Z.sim_film_saved()}`);
+    }
 
     // shuffle albums
     home(); go('Shuffle Albums'); p3(BTN.NEXT); r3(800);

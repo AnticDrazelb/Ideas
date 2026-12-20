@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ORBIT Films</title>
+<style>
+  :root { color-scheme: dark; --bg: #0c0c10; --card: #17171d; --line: #2a2a33; --text: #f0f0f5; --dim: #9696a2; --accent: #3a7aff; --red: #ff5454; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 40px 24px 60px; }
+  h1 { font-size: 30px; margin: 0 0 4px; letter-spacing: -0.02em; }
+  .sub { color: var(--dim); margin: 0 0 28px; }
+  .drop { border: 2px dashed var(--line); border-radius: 18px; padding: 44px 20px; text-align: center; cursor: pointer; transition: border-color .15s, background .15s; }
+  .drop.over { border-color: var(--accent); background: rgba(58,122,255,.07); }
+  .drop b { display: block; font-size: 18px; margin-bottom: 4px; }
+  .drop span { color: var(--dim); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; margin-top: 20px; }
+  .row { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
+  .ipod { background: #000; border-radius: 10px; padding: 8px; box-shadow: 0 0 0 1px #333; }
+  canvas { display: block; width: 352px; height: 264px; image-rendering: pixelated; background: #000; }
+  .info { flex: 1; min-width: 220px; }
+  .info h2 { font-size: 18px; margin: 0 0 4px; word-break: break-word; }
+  .meta { color: var(--dim); font-size: 13px; margin-bottom: 14px; }
+  label { display: block; font-size: 13px; color: var(--dim); margin: 10px 0 4px; }
+  select, button { font: inherit; }
+  select { width: 100%; background: #22222a; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 10px; padding: 10px 18px; font-weight: 600; cursor: pointer; }
+  button.ghost { background: #26262e; }
+  button:disabled { opacity: .45; cursor: default; }
+  .bar { height: 6px; background: #26262e; border-radius: 3px; overflow: hidden; margin: 16px 0 6px; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .status { font-size: 13px; color: var(--dim); min-height: 20px; }
+  .err { color: var(--red); }
+  .done a { display: inline-block; margin: 8px 10px 0 0; color: #fff; background: #26262e; padding: 8px 14px; border-radius: 10px; text-decoration: none; font-weight: 600; }
+  ol { color: var(--dim); padding-left: 20px; margin: 10px 0 0; }
+  ol b { color: var(--text); font-weight: 600; }
+  .hidden { display: none; }
+  .small { font-size: 13px; color: var(--dim); }
+</style>
+</head>
+<body>
+<main>
+  <h1>ORBIT Films</h1>
+  <p class="sub">Turn a film into one your iPod nano plays in ORBIT. It all happens here, on your Mac: nothing is uploaded or installed.</p>
+
+  <div class="drop" id="drop">
+    <b>Drop a film here</b>
+    <span>MP4, M4V or MOV, the kinds Safari plays. Drop its subtitles (.srt or .vtt) too, if you like.</span>
+    <input type="file" id="pick" accept="video/*,.srt,.vtt" multiple hidden>
+  </div>
+
+  <div class="card hidden" id="card">
+    <div class="row">
+      <div class="ipod"><canvas id="lcd" width="176" height="132"></canvas></div>
+      <div class="info">
+        <h2 id="name"></h2>
+        <div class="meta" id="meta"></div>
+        <label for="quality">Picture</label>
+        <select id="quality">
+          <option value="18000">Smaller: about 80 MB an hour</option>
+          <option value="30000" selected>Standard: about 130 MB an hour</option>
+          <option value="48000">Sharper: about 200 MB an hour</option>
+        </select>
+        <label for="fps">Frames a second</label>
+        <select id="fps">
+          <option value="12" selected>12: smooth enough, and smaller</option>
+          <option value="15">15: smoother</option>
+        </select>
+        <div style="margin-top:16px"><button id="go">Convert</button> <button class="ghost hidden" id="stop">Stop</button></div>
+      </div>
+    </div>
+    <div class="bar"><i id="fill"></i></div>
+    <div class="status" id="status"></div>
+    <div class="done hidden" id="done">
+      <div id="links"></div>
+      <ol>
+        <li>Plug in the iPod and open it (<b>IPOD</b>) in Finder.</li>
+        <li>Put both files in its <b>Movies</b> folder (ORBIT's installer made it; if it isn't there, make one).</li>
+        <li>Eject the iPod. The film is in ORBIT under <b>Movies</b>.</li>
+      </ol>
+    </div>
+  </div>
+  <p class="small">The sound is copied from the film exactly as it is, so it needs to be AAC, as it almost always is in MP4, M4V and MOV films. Keep this tab in front while it works: Safari pauses pages you can't see. Films you bought from Apple are protected and can't be converted.</p>
+</main>
+<video id="vid" muted playsinline class="hidden"></video>
+<script>
+__FILMJS__
+</script>
+<script>
+'use strict';
+const F = ORBITFilm, $ = id => document.getElementById(id);
+const drop = $('drop'), pick = $('pick'), vid = $('vid'), lcd = $('lcd'), lx = lcd.getContext('2d');
+let film = null, subs = [], busy = false, stopped = false;
+
+drop.onclick = () => pick.click();
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); take([...e.dataTransfer.files]); };
+pick.onchange = () => take([...pick.files]);
+
+const say = (t, bad) => { $('status').textContent = t; $('status').className = 'status' + (bad ? ' err' : ''); };
+const hms = s => { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
+const mb = b => (b / 1048576).toFixed(b < 10485760 ? 1 : 0) + ' MB';
+
+async function take(files) {
+  if (busy) return;
+  for (const f of files) {
+    if (/\.(srt|vtt)$/i.test(f.name)) {
+      subs = F.parseSubs(await f.text());
+      if (film && vid.readyState >= 1) $('meta').textContent = describe();
+    } else if (/^video\//.test(f.type) || /\.(mp4|m4v|mov)$/i.test(f.name)) film = f;
+  }
+  if (!film) return;
+  $('card').classList.remove('hidden');
+  $('done').classList.add('hidden');
+  $('name').textContent = film.name.replace(/\.[^.]+$/, '');
+  $('fill').style.width = '0';
+  say('');
+  if (vid.src) URL.revokeObjectURL(vid.src);
+  vid.src = URL.createObjectURL(film);
+  try { await new Promise((ok, no) => { vid.onloadedmetadata = ok; vid.onerror = () => no(new Error("Safari can't play this film, so this page can't read it")); }); }
+  catch (e) { say(e.message, true); $('go').disabled = true; return; }
+  $('go').disabled = false;
+  $('meta').textContent = describe();
+  vid.onseeked = () => { show(grab(F.frameSize(vid.videoWidth, vid.videoHeight))); vid.onseeked = null; };
+  vid.currentTime = Math.min(vid.duration / 3, 60);
+}
+
+function describe() {
+  const { w, h } = F.frameSize(vid.videoWidth, vid.videoHeight);
+  return `${hms(vid.duration)} · ${vid.videoWidth}×${vid.videoHeight}, on the iPod ${w}×${h}` + (subs.length ? ` · ${subs.length} subtitles` : '');
+}
+
+/* a frame of the video at the iPod's size, halving step by step so it stays sharp */
+const steps = [];
+function grab({ w, h }) {
+  let sw = vid.videoWidth, sh = vid.videoHeight, src = vid, k = 0;
+  while (sw / 2 >= w * 1.5) {
+    sw = Math.round(sw / 2); sh = Math.round(sh / 2);
+    const c = steps[k] || (steps[k] = document.createElement('canvas'));
+    if (c.width !== sw || c.height !== sh) { c.width = sw; c.height = sh; }
+    const x = c.getContext('2d'); x.imageSmoothingQuality = 'high';
+    x.drawImage(src, 0, 0, sw, sh); src = c; k++;
+  }
+  const c = steps.last || (steps.last = document.createElement('canvas'));
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  const x = c.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high';
+  x.drawImage(src, 0, 0, w, h);
+  return x.getImageData(0, 0, w, h);
+}
+
+/* the iPod's screen: the picture as it'll look there */
+function show(img, px565) {
+  lx.fillStyle = '#000'; lx.fillRect(0, 0, 176, 132);
+  if (px565) {
+    const out = lx.createImageData(img.width, img.height), d = out.data;
+    for (let i = 0; i < px565.length; i++) {
+      const c = px565[i], r = c >> 11, g = c >> 5 & 63, b = c & 31;
+      d[i * 4] = r << 3 | r >> 2; d[i * 4 + 1] = g << 2 | g >> 4; d[i * 4 + 2] = b << 3 | b >> 2; d[i * 4 + 3] = 255;
+    }
+    img = out;
+  }
+  lx.putImageData(img, (176 - img.width) >> 1, (132 - img.height) >> 1);
+}
+
+$('stop').onclick = () => { stopped = true; };
+$('go').onclick = async () => {
+  if (busy || !film) return;
+  busy = true; stopped = false;
+  $('go').disabled = true; $('stop').classList.remove('hidden'); $('done').classList.add('hidden');
+  $('quality').disabled = $('fps').disabled = true;
+  try { await convert(); }
+  catch (e) { say(e.message || String(e), true); }
+  busy = false;
+  $('go').disabled = false; $('stop').classList.add('hidden');
+  $('quality').disabled = $('fps').disabled = false;
+};
+
+async function convert() {
+  const base = film.name.replace(/\.[^.]+$/, '');
+  /* the sound first: if it can't be copied there's no point going on */
+  say('Copying the sound…');
+  const read = async (off, len) => new Uint8Array(await film.slice(off, off + len).arrayBuffer());
+  let sound;
+  try { sound = await F.soundtrack(read, film.size); }
+  catch (e) { throw new Error(e.message + '. Nothing was made.'); }
+  const parts = [...sound.head];
+  for await (const p of sound.body()) { parts.push(p); if (stopped) throw new Error('Stopped.'); }
+  const soundBlob = new Blob(parts, { type: 'audio/mp4' });
+
+  /* then the picture, as the film plays (muted, faster than real time) */
+  const fps = +$('fps').value, rate = +$('quality').value;
+  const { w, h } = F.frameSize(vid.videoWidth, vid.videoHeight);
+  const enc = new F.Encoder(w, h, fps, rate), out = new F.Writer(w, h, fps, enc.key);
+  const total = Math.floor(vid.duration * fps);
+  const t0 = performance.now();
+  let n = 0, img = null;
+  const step = () => {
+    img = grab({ w, h });
+    out.add(enc.frame(img.data)); n++;
+    if (n % 600 === 0) out.chunks = [new Blob(out.chunks)];     /* fewer pieces to hold */
+  };
+  vid.pause(); vid.currentTime = 0;
+  await new Promise(ok => { vid.onseeked = ok; });
+  vid.onseeked = null;
+  const useRVFC = 'requestVideoFrameCallback' in vid;
+  if (useRVFC) {
+    vid.playbackRate = 3;
+    await new Promise((ok, no) => {
+      const tick = (now, md) => {
+        if (stopped) { vid.pause(); no(new Error('Stopped.')); return; }
+        while (n < total && n / fps <= md.mediaTime + 0.001) step();
+        progress(n, total, t0, enc, img);
+        if (n >= total || vid.ended) { vid.pause(); ok(); return; }
+        vid.requestVideoFrameCallback(tick);
+      };
+      vid.onended = () => { while (n < total) step(); ok(); };
+      vid.requestVideoFrameCallback(tick);
+      vid.play().catch(no);
+    });
+  } else {
+    for (; n < total;) {
+      if (stopped) throw new Error('Stopped.');
+      vid.currentTime = n / fps;
+      await new Promise(ok => { vid.onseeked = ok; });
+      step();
+      if (n % 6 === 0) progress(n, total, t0, enc, img);
+    }
+  }
+  vid.onended = null;
+  const filmBlob = new Blob(out.finish(n * 1000 / fps, subs, sound.delay), { type: 'application/octet-stream' });
+  progress(total, total, t0, enc, img);
+  say(`Done in ${hms((performance.now() - t0) / 1000)}: the picture ${mb(filmBlob.size)}, the sound ${mb(soundBlob.size)}.`);
+  const links = $('links'); links.textContent = '';
+  for (const [blob, name] of [[filmBlob, base + '.orbf'], [soundBlob, base + '.m4a']]) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name; a.textContent = 'Download ' + name;
+    links.appendChild(a);
+    a.click();
+  }
+  $('done').classList.remove('hidden');
+}
+
+let shown = 0;
+function progress(n, total, t0, enc, img) {
+  $('fill').style.width = (100 * n / total).toFixed(1) + '%';
+  const now = performance.now();
+  if (now - shown < 250 && n < total) return;
+  shown = now;
+  if (img) show(img, enc.prev);
+  const secs = (now - t0) / 1000, left = n ? secs * (total - n) / n : 0;
+  if (n < total) say(`Converting the picture: ${Math.floor(100 * n / total)}%` + (n > 30 ? `, about ${hms(left)} to go` : ''));
+}
+</script>
+</body>
+</html>

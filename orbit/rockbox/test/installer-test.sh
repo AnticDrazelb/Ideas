@@ -50,6 +50,7 @@ mk a 4.0 273
 out=$(SC=y inst $NOBOOT "$T/a")
 check "4.0 (API 273): copies rockbox-4.0/orbit.rock" 'cmp -s "$I/rockbox-4.0/orbit.rock" "$T/a/.rockbox/rocks/apps/orbit.rock"'
 check "and adds the shortcut" 'grep -q "data: /.rockbox/rocks/apps/orbit.rock" "$T/a/.rockbox/shortcuts.txt"'
+check "and a Movies folder, its sound kept out of the music" '[ -f "$T/a/Movies/database.ignore" ]'
 out=$(SC=y inst $NOBOOT "$T/a")
 check "run again: the shortcut isn't added twice" '[ $(grep -c "rocks/apps/orbit.rock" "$T/a/.rockbox/shortcuts.txt") = 1 ]'
 mk o 3.15 237

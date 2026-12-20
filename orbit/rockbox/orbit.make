@@ -18,7 +18,8 @@ ORBIT_OBJ := $(call c2obj, $(ORBIT_SRC))
 OTHER_SRC += $(ORBIT_SRC)
 
 # Device sizing: 64 px covers, no second backdrop for crossfades, a small
-# half-size cover cache, room for a 4000-song library, and drawing straight
+# half-size cover cache, ids for up to 4000 songs (the plugin buffer holds
+# about 1,150 of them), and drawing straight
 # into Rockbox's frame buffer. The drawing code is built for speed; the
 # screens' logic (ui.c) and the Rockbox side (library, files, the iTunes
 # database), for size, which leaves more of the plugin buffer for songs.

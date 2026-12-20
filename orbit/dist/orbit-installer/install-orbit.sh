@@ -124,6 +124,10 @@ cp "$build" "$dest" || die "Couldn't copy ORBIT to the iPod. Is it full, or read
 sync
 cmp -s "$build" "$dest" || die "The copy on the iPod doesn't match. Try again."
 say "Copied:   .rockbox/rocks/apps/orbit.rock"
+# films go in /Movies; database.ignore keeps their sound out of the music
+if mkdir -p "$ipod/Movies" 2>/dev/null && { [ -f "$ipod/Movies/database.ignore" ] || : > "$ipod/Movies/database.ignore"; }; then
+    say "Movies:   the Movies folder is ready for films (see film.html)"
+fi
 
 # ------------------------------------------------------------------ a shortcut
 shortcuts="$ipod/.rockbox/shortcuts.txt"

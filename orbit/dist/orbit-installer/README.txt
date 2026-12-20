@@ -21,8 +21,9 @@ your iPod and copies the matching one.
 
    It finds the iPod, shows the Rockbox version it found, copies orbit.rock
    into .rockbox/rocks/apps/, checks the copy, offers to add ORBIT to
-   Rockbox's Shortcuts menu, and offers ORBIT's start-up screen (below). It
-   changes nothing else.
+   Rockbox's Shortcuts menu, offers ORBIT's start-up screen (below), and
+   makes a Movies folder for films (with a database.ignore file in it, so
+   the films' sound stays out of your music). It changes nothing else.
 
    To point it at the iPod yourself:  sh install-orbit.sh /Volumes/IPOD
    (Windows: install-orbit-windows.bat E:\)
@@ -64,3 +65,9 @@ By hand: the plugin API version is the 16-bit number at bytes 6-7 of any
 .rock file in .rockbox/rocks. 237 = Rockbox 3.15 (rockbox-3.15/orbit.rock),
 273 = 4.0 (rockbox-4.0/), 287 = the development build and daily builds
 (rockbox-dev/).
+
+Films
+-----
+Open film.html (in this folder) in Safari on your Mac and drop a film on it
+(MP4, M4V or MOV). It makes two files, Name.orbf and Name.m4a, on your Mac;
+put both in the iPod's Movies folder and they're under Movies in ORBIT.

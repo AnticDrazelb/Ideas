@@ -33,5 +33,19 @@ int      plat_crossfade(int on);             /* songs fade into each other: 1/0 
                                                 returns whether they do, or -1 where it can't */
 int      plat_crossfade_live(void);           /* 1: a change is heard at once; 0: from the next start */
 int      plat_soundcheck(int on);            /* every song at one volume (iTunes' Sound Check), likewise */
-const char *plat_lyrics(int track);          /* the song's words (UTF-8, plain or LRC-timed), or 0 */
+const char *plat_lyrics(int track);
+/* films (src/movie.h): those on the iPod, by name. While one's open its
+ * sound plays in the music's place, and closing it gives the music back
+ * where it was. */
+int      plat_movies(void);
+const char *plat_movie_name(int i);
+int      plat_movie_open(int i);             /* its picture's file: 0, or -1 */
+void    *plat_movie_mem(int *size);          /* memory for its picture, lent while it's open */
+void     plat_movie_start(uint32_t ms);      /* its sound, from there */
+int32_t  plat_movie_ms(void);                /* where the sound is (ms); -1 not started yet, -2 it ended */
+void     plat_movie_pause(int paused);
+int      plat_movie_seek(uint32_t ms);           /* 0, or -1 where its sound can't be moved through */
+void     plat_movie_close(void);
+uint32_t plat_movie_saved(int i);            /* where you stopped watching (ms), 0 none */
+void     plat_movie_save(int i, uint32_t ms);          /* the song's words (UTF-8, plain or LRC-timed), or 0 */
 #endif

@@ -5,3 +5,4 @@ gfx.c
 art.c
 assets.c
 smart.c
+movie.c

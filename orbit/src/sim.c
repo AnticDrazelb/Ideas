@@ -594,3 +594,42 @@ EXPORT(sim_soundcheck) int sim_soundcheck(void) { return soundcheck; }
 EXPORT(sim_playlists) int sim_playlists(void) { return npl; }
 EXPORT(sim_playlist_size) int sim_playlist_size(int p) { return lib_playlist_size(p); }
 EXPORT(sim_upnext) int sim_upnext(void) { return player_upnext_count(); }
+
+/* ---- films: the demo (tools/demo.orbf, copied in by the page), with a
+ * clock for its sound */
+#include "movie.h"
+static uint8_t film_data[320 * 1024];
+static uint32_t film_len, f_saved, f_pos, f_since;
+static int f_on, f_paused;
+static uint16_t film_mem[(MV_MAX_W * MV_MAX_H * 2 + 20 * 1024) / 2];
+EXPORT(sim_film_buf) uint8_t *sim_film_buf(void) { return film_data; }
+EXPORT(sim_film_set) void sim_film_set(uint32_t n) { film_len = n <= sizeof film_data ? n : 0; }
+EXPORT(sim_film_saved) uint32_t sim_film_saved(void) { return f_saved; }
+int plat_movies(void) { return film_len ? 1 : 0; }
+const char *plat_movie_name(int i) { (void)i; return "Mandelbrot Dive"; }
+int plat_movie_open(int i) { return film_len && i == 0 ? 0 : -1; }
+void *plat_movie_mem(int *size) { *size = sizeof film_mem; return film_mem; }
+int plat_movie_read(uint32_t off, void *buf, int len)
+{
+    if (off >= film_len) return 0;
+    if ((uint32_t)len > film_len - off) len = (int)(film_len - off);
+    for (int i = 0; i < len; i++) ((uint8_t *)buf)[i] = film_data[off + i];
+    return len;
+}
+static uint32_t f_el(void) { return f_paused ? f_pos : f_pos + (orbit_now() - f_since); }
+void plat_movie_start(uint32_t ms)
+{
+    if (player_playing()) player_toggle();      /* the film's sound in the music's place */
+    f_pos = ms; f_since = orbit_now(); f_paused = 0; f_on = 1;
+}
+int32_t plat_movie_ms(void)
+{
+    if (!f_on) return -1;
+    uint32_t e = f_el(), end = mv_len() > (uint32_t)(mv_delay() > 0 ? mv_delay() : 0) ? mv_len() - (uint32_t)(mv_delay() > 0 ? mv_delay() : 0) : 0;
+    return e >= end ? -2 : (int32_t)e;
+}
+void plat_movie_pause(int p) { if (p && !f_paused) f_pos = f_el(); if (!p && f_paused) f_since = orbit_now(); f_paused = p; }
+int plat_movie_seek(uint32_t ms) { f_pos = ms; f_since = orbit_now(); return 0; }
+void plat_movie_close(void) { f_on = 0; }
+uint32_t plat_movie_saved(int i) { (void)i; return f_saved; }
+void plat_movie_save(int i, uint32_t ms) { (void)i; f_saved = ms; }

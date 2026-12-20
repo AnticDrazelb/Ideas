@@ -260,6 +260,36 @@ starts from the beginning next time.
 On Rockbox 3.15, which can't jump into AAC (`.m4a`) files, those play from the
 beginning and the place iTunes has is left as it was; MP3s resume as usual.
 
+### Movies
+
+ORBIT plays films: real films, at the iPod's 176×132, with their sound.
+
+1. Open **film.html** (in the installer's folder, beside `install-orbit.sh`)
+   in Safari on your Mac.
+2. Drop a film on it: an MP4, M4V or MOV, the kinds Safari plays. Drop its
+   subtitles too if you have them (`.srt` or `.vtt`). Pick the picture size
+   and **Convert**. It works on your Mac alone (nothing's uploaded or
+   installed) and takes about a third of the film's length; keep the tab in
+   front while it does.
+3. You get two files, `Name.orbf` (the picture) and `Name.m4a` (the sound,
+   copied from the film exactly). Put both in the iPod's **Movies** folder.
+   The installer makes it, with an empty `database.ignore` file in it that
+   keeps the films' sound out of your music; if you make the folder yourself,
+   add that file too.
+
+**Movies** on the home screen lists them, with where you stopped. In a film:
+⏯ pauses; ⏮ goes back 10 s and ⏭ on 30 s, or hold them to rewind and
+fast-forward with the picture moving; the wheel is the volume; the centre
+button then the wheel moves through the film; MENU stops, keeping your place.
+The hold switch locks the buttons but the film plays on. While a film's open
+its sound plays in the music's place; when it closes the music is back where
+it was, ready to carry on.
+
+A film takes about 130 MB an hour for the picture at Standard (80 at Smaller,
+200 at Sharper) and 50 to 100 MB an hour for the sound. Films bought from
+Apple are protected and can't be converted. On Rockbox 3.15 a film plays
+from the start and can't skip (3.15 stops an `.m4a` asked to jump).
+
 ### Plays and ratings go back to iTunes
 
 A song counts as played once you've heard 90% of it, while ORBIT is open (not
@@ -438,7 +468,7 @@ or **Shuffle All** opens Now Playing straight away.
 - **Long lists:** an album shows its first 128 songs and an artist their first
   128 albums; Play Next and Add to Up Next take up to 512 songs at once.
   Playlists and the Up Next list show every song in them.
-- **Library size:** about 2,000 songs (1,900 on Rockbox 3.15). A full 4 GB nano
+- **Library size:** about 1,150 songs (1,050 on Rockbox 3.15). A full 4 GB nano
   holds around 1,000. Past that ORBIT shows the first part and says so.
 - **Cover art,** first found wins:
   1. **The artwork iTunes put on the iPod,** for songs synced with iTunes or

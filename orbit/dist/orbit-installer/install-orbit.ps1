@@ -134,6 +134,14 @@ if ((Get-FileHash -LiteralPath $build).Hash -ne (Get-FileHash -LiteralPath $dest
     Fail "The copy on the iPod doesn't match. Try again."
 }
 Write-Host "Copied:   .rockbox\rocks\apps\orbit.rock"
+# films go in \Movies; database.ignore keeps their sound out of the music
+try {
+    $movies = Join-Path $ipod 'Movies'
+    New-Item -ItemType Directory -Force -Path $movies | Out-Null
+    $ign = Join-Path $movies 'database.ignore'
+    if (-not (Test-Path -LiteralPath $ign)) { New-Item -ItemType File -Path $ign | Out-Null }
+    Write-Host "Movies:   the Movies folder is ready for films (see film.html)"
+} catch { }
 
 # ------------------------------------------------------------------ a shortcut
 $shortcuts = Join-Path (Join-Path $IPod '.rockbox') 'shortcuts.txt'

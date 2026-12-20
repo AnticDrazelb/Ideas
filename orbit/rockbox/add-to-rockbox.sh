@@ -12,7 +12,7 @@ dest="$rb/apps/plugins/orbit"
 
 mkdir -p "$dest"
 cp "$here/orbit_rb.c" "$here/SOURCES" "$here/orbit.make" "$dest/"
-for f in ui.c fx.c fx.h gfx.c gfx.h art.c art.h assets.c assets.h font.h smart.c smart.h \
+for f in ui.c fx.c fx.h gfx.c gfx.h art.c art.h assets.c assets.h font.h smart.c smart.h movie.c movie.h \
          orbit.h lib.h player.h plat.h eqpresets.h; do
     cp "$src/$f" "$dest/"
 done

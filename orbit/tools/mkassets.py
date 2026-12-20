@@ -195,6 +195,13 @@ def i_book(d, S, w, h):             # a book, its ribbon marking the place
     d.rectangle(S(3.0, 0.6, 3.9, 11.4), fill=0)
     d.polygon(S(6.6, 0.6, 9.0, 0.6, 9.0, 5.6, 7.8, 4.4, 6.6, 5.6), fill=0)
 
+def i_film(d, S, w, h):             # a strip of film: its frame, holes down both sides
+    d.rounded_rectangle(S(0.6, 1.4, 11.4, 10.6), radius=int(1.2 * SS), fill=255)
+    for y in (2.6, 5.4, 8.2):
+        d.rectangle(S(1.6, y, 2.8, y + 1.2), fill=0)
+        d.rectangle(S(9.2, y, 10.4, y + 1.2), fill=0)
+    d.rectangle(S(3.8, 2.6, 8.2, 9.4), fill=0)
+
 ICONS = [  # name, w, h, painter   (codepoint = index + 1)
     ('I_ARTIST', 12, 12, i_artist), ('I_ALBUM', 12, 12, i_album),
     ('I_SONG', 12, 12, i_song), ('I_SHUFFLE', 12, 12, i_shuffle),
@@ -209,7 +216,7 @@ ICONS = [  # name, w, h, painter   (codepoint = index + 1)
     ('I_PLUS', 12, 12, i_plus), ('I_BACKSPACE', 14, 10, i_backspace),
     ('I_STAR', 11, 11, i_star), ('I_SEARCH', 12, 12, i_search),
     ('I_GENRE', 12, 12, i_genre), ('I_COMPOSER', 12, 12, i_composer),
-    ('I_BOOK', 12, 12, i_book),
+    ('I_BOOK', 12, 12, i_book), ('I_FILM', 12, 12, i_film),
 ]
 
 def raster_icons():

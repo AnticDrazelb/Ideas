@@ -65,6 +65,7 @@ static bool tc_next(struct tagcache_search *t, char *buf, long len)
 #define CACHE_DIR ROCKBOX_DIR "/orbit"                  /* ORBIT's own files */
 static bool sc_on; static int sc_off;                   /* Sound Check (see "listening") */
 static int st_track;
+static bool film_on;                      /* a film's open (it has the covers' memory) */
 static void sc_apply(int t, bool force);
 static void cats_forget(void);
 
@@ -226,7 +227,7 @@ static void build_library(void)
     for (int i = 0; i < nalb; i++) alb[i].artist = (uint16_t)remap[alb[i].artist];
 
     sort_ids(nalb, cmp_album, order);
-    struct alb *sorted = (struct alb *)(qbuf + maxtrk);   /* qbuf has room for both */
+    struct alb *sorted = (struct alb *)(tmp_name + MAX(maxart, maxalb));   /* the cover buffers have room */
     for (int i = 0; i < nalb; i++) { sorted[i] = alb[order[i]]; remap[order[i]] = i; }
     rb->memcpy(alb, sorted, nalb * sizeof *alb);
     for (int t = 0; t < ntrk; t++) {
@@ -1228,6 +1229,7 @@ int plat_sleep(int minutes)
 void plat_power_off(void)
 {
     spk_stop();
+    if (film_on) plat_movie_close();          /* the music to carry on with, not the film's sound */
     TRACE("power off");
     path_done();
     rb->default_event_handler(SYS_POWEROFF);
@@ -1475,7 +1477,7 @@ void plat_audio_volume(int pct) { (void)pct; }
 
 /* ------------------------------------------------------------------ cover art */
 
-#define ART_SLOTS 10
+#define ART_SLOTS 6
 #define ART_BYTES (ART * ART * 2)
 
 static uint16_t *art_px[ART_SLOTS];
@@ -1487,7 +1489,7 @@ static int want[8], nwant;
 
 const uint16_t *lib_album_art(int al)
 {
-    if (al < 0 || al >= nalb) return NULL;
+    if (al < 0 || al >= nalb || film_on) return NULL;
     for (int i = 0; i < ART_SLOTS; i++)
         if (art_al[i] == al) { art_use[i] = ++art_clock; return art_px[i]; }
     if (art_state[al] == 0) {                 /* remember the most recent requests */
@@ -2511,7 +2513,7 @@ static bool decode_cover(int al, uint16_t *out)
  * it and write the cache so the next time is a single 8 KB read. */
 static void art_work(void)
 {
-    if (!nwant) return;
+    if (!nwant || film_on) return;
     int al = want[--nwant];
     if (al >= nalb || art_state[al] != 1) return;
     int slot = 0;
@@ -3854,6 +3856,298 @@ static int queue_rebuild(int how, int which)
 
 static void queue_drop_gone(void) { queue_rebuild(QR_GONE, 0); }
 
+/* ------------------------------------------------------------------ films
+ * Films are in /Movies: Name.orbf, the picture (src/movie.h, made by
+ * film.html on a Mac), and beside it Name.m4a (or .mp3), its sound, which
+ * Rockbox plays as it would a song; the picture follows it. While a film's
+ * open its sound is the queue: the music's queue is kept in a file first
+ * and put back, where it was, when the film closes. /Movies has a
+ * database.ignore (the installer puts it there) so Rockbox's database, and
+ * so ORBIT's library, leaves the sound files out. */
+#define MOVIE_DIR "/Movies"
+#define FILMS_FILE CACHE_DIR "/films.txt"           /* where you stopped watching each */
+#define FILM_QUEUE CACHE_DIR "/film-queue.txt"
+#define MAX_FILMS 40
+static char film_file[MAX_FILMS][56];
+static uint32_t film_at_ms[MAX_FILMS];
+static int n_films = -1, film_i = -1, film_fd = -1;
+static char film_sound[MAX_PATH];
+static bool film_has_sound, film_seen, film_paused, film_started;
+static uint32_t film_want, film_clock, film_last_el;
+static long film_since, film_want_at, film_want_t0, film_there_at, film_el_tick;
+static int film_tries, film_repeat;
+/* the music, kept */
+static bool fq_kept;
+static int fq_at;
+static unsigned long fq_el, fq_off;
+
+static void films_scan(void)
+{
+    n_films = 0;
+    DIR *d = rb->opendir(MOVIE_DIR);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = rb->readdir(d)) != NULL && n_films < MAX_FILMS) {
+        const char *nm = (const char *)e->d_name;
+        int len = rb->strlen(nm);
+        if (nm[0] == '.' || len < 6 || len - 5 >= (int)sizeof film_file[0] || rb->strcasecmp(nm + len - 5, ".orbf")) continue;
+        /* in order by name */
+        int k = n_films++;
+        while (k > 0 && rb->strcasecmp(film_file[k - 1], nm) > 0) { rb->strcpy(film_file[k], film_file[k - 1]); k--; }
+        rb->strlcpy(film_file[k], nm, len - 4);
+    }
+    rb->closedir(d);
+    rb->memset(film_at_ms, 0, sizeof film_at_ms);
+    int fd = rb->open(FILMS_FILE, O_RDONLY);
+    static char line[96];
+    while (fd >= 0 && rb->read_line(fd, line, sizeof line) > 0) {
+        char *sp = rb->strchr(line, ' ');
+        if (!sp) continue;
+        for (int i = 0; i < n_films; i++) if (!rb->strcmp(sp + 1, film_file[i])) film_at_ms[i] = rb->atoi(line);
+    }
+    if (fd >= 0) rb->close(fd);
+    TRACE("films n=%d", n_films);
+}
+
+int plat_movies(void) { if (n_films < 0) films_scan(); return n_films; }
+const char *plat_movie_name(int i) { return i >= 0 && i < plat_movies() ? film_file[i] : ""; }
+uint32_t plat_movie_saved(int i) { return i >= 0 && i < plat_movies() && !OLD_API ? film_at_ms[i] : 0; }
+
+void plat_movie_save(int i, uint32_t ms)
+{
+    if (i < 0 || i >= plat_movies() || film_at_ms[i] == ms) return;
+    film_at_ms[i] = ms;
+    rb->mkdir(CACHE_DIR);
+    int fd = rb->open(FILMS_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0) return;
+    for (int k = 0; k < n_films; k++) if (film_at_ms[k]) rb->fdprintf(fd, "%lu %s\n", (unsigned long)film_at_ms[k], film_file[k]);
+    rb->close(fd);
+}
+
+int plat_movie_read(uint32_t off, void *buf, int len)
+{
+    if (film_fd < 0 || rb->lseek(film_fd, off, SEEK_SET) != (off_t)off) return -1;
+    return rb->read(film_fd, buf, len);
+}
+
+/* the picture and a frame's data, in the covers' memory: they wait meanwhile */
+void *plat_movie_mem(int *size)
+{
+    scratch_claim();
+    *size = (int)scratch_size;
+    return scratch;
+}
+
+int plat_movie_open(int i)
+{
+    static char path[MAX_PATH];
+    if (i < 0 || i >= plat_movies()) return -1;
+    rb->snprintf(path, sizeof path, MOVIE_DIR "/%s.orbf", film_file[i]);
+    film_fd = rb->open(path, O_RDONLY);
+    if (film_fd < 0) return -1;
+    film_i = i; film_on = true;
+    film_has_sound = film_started = false;
+    static const char *const exts[] = { ".m4a", ".mp3", ".aac", ".m4b" };
+    for (unsigned k = 0; k < sizeof exts / sizeof *exts && !film_has_sound; k++) {
+        rb->snprintf(film_sound, sizeof film_sound, MOVIE_DIR "/%s%s", film_file[i], exts[k]);
+        film_has_sound = rb->file_exists(film_sound);
+    }
+    TRACE("film open %s sound=%d", film_file[i], film_has_sound);
+    return 0;
+}
+
+/* the music's queue to a file, and where in it */
+static void film_keep_music_(void);
+static void film_keep_music(void)
+{
+    film_keep_music_();
+    TRACE("film music kept=%d at=%d el=%lu", fq_kept, fq_at, fq_el);
+}
+static void film_keep_music_(void)
+{
+    struct mp3entry *id3 = current();
+    struct system_status *g = rb->global_status;
+    fq_kept = false;
+    if (bm_remembers(st_track) && id3) bm_save(st_track, id3->elapsed);   /* an audiobook's place */
+    fq_el = id3 ? id3->elapsed : g->resume_elapsed;
+    fq_off = id3 ? id3->offset : g->resume_offset;
+    if (!id3) {
+        if (g->resume_index < 0) return;
+        if (!res_loaded && rb->playlist_resume() == -1) return;
+        res_loaded = true;
+    }
+#if OLD_API
+    int cur = id3 ? player_pos() : g->resume_index;
+    fq_kept = q_owned && cur >= 0 && cur < q_n;
+    fq_at = cur;
+#else
+    int n = rb->playlist_amount();
+    if (n <= 0) return;
+    int first = rb->playlist_get_first_index(NULL);
+    int cur = id3 ? player_pos() : (g->resume_index - first + n) % n;
+    if (cur < 0) return;
+    static struct playlist_track_info info;
+    rb->mkdir(CACHE_DIR);
+    int fd = rb->open(FILM_QUEUE, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0) return;
+    bool ok = true;
+    for (int d = 0; d < n && ok; d++) {
+        ok = rb->playlist_get_track_info(NULL, (first + d) % n, &info) >= 0 &&
+             rb->fdprintf(fd, "%c%s\n", info.attr & PLAYLIST_ATTR_QUEUED ? 'Q' : 'A', info.filename) > 0;
+        if ((d & 31) == 31) rb->yield();
+    }
+    rb->close(fd);
+    fq_kept = ok; fq_at = cur;
+    if (!ok) rb->remove(FILM_QUEUE);
+#endif
+}
+
+static void film_music_back(void)
+{
+    static char path[MAX_PATH];
+    uq_epoch++;
+    cur_path[0] = 0; resolved_at = -1; res_index = -2;
+    if (!fq_kept) { resume_at(-1, NULL, 0, 0); TRACE("film music back none"); return; }
+#if OLD_API
+    int start = fq_at;
+    int got = build_playlist(q_order, q_n, &start);
+    q_pos = -1;
+    if (got && track_path(q_order[start], path, sizeof path)) resume_at(start, path, fq_el, fq_off);
+    else resume_at(-1, NULL, 0, 0);
+    path_done();
+    TRACE("film music back n=%d at=%d", got, fq_at);
+#else
+    static char at_path[MAX_PATH];
+    int in = 0;
+    at_path[0] = 0;
+    if (rb->playlist_create(NULL, NULL) == 0) {
+        int fd = rb->open(FILM_QUEUE, O_RDONLY);
+        while (fd >= 0 && rb->read_line(fd, path, sizeof path) > 0) {
+            if (path[0] && rb->playlist_insert_track(NULL, path + 1, PLAYLIST_INSERT_LAST, path[0] == 'Q', false) >= 0) {
+                if (in == fq_at) rb->strlcpy(at_path, path + 1, sizeof at_path);
+                in++;
+            }
+            if ((in & 31) == 31) rb->yield();
+        }
+        if (fd >= 0) rb->close(fd);
+        rb->playlist_sync(NULL);
+    }
+    rb->remove(FILM_QUEUE);
+    if (at_path[0]) resume_at(fq_at, at_path, fq_el, fq_off);
+    else resume_at(-1, NULL, 0, 0);
+    TRACE("film music back n=%d at=%d", in, fq_at);
+#endif
+    res_loaded = true;
+    fq_kept = false;
+}
+
+void plat_movie_start(uint32_t ms)
+{
+    /* the screen stays on, the CPU at full speed, and the sound doesn't repeat */
+    if (rb->global_settings->backlight_timeout > 0) rb->backlight_set_timeout(0);
+#if CONFIG_CHARGING
+    if (rb->global_settings->backlight_timeout_plugged > 0) rb->backlight_set_timeout_plugged(0);
+#endif
+    film_repeat = rb->global_settings->repeat_mode;
+    rb->global_settings->repeat_mode = REPEAT_OFF;
+    film_started = true;
+    film_seen = film_paused = false;
+    film_clock = ms; film_since = *rb->current_tick;
+    film_want = 0; film_tries = 0; film_last_el = 0; film_el_tick = 0;
+    if (!film_has_sound) {                     /* a silent film: the iPod's own clock */
+        if (current()) rb->audio_pause();
+        return;
+    }
+    film_keep_music();
+    if (current()) rb->audio_stop();
+    if (rb->playlist_create(NULL, NULL) != 0 ||
+        rb->playlist_insert_track(NULL, film_sound, PLAYLIST_INSERT_LAST, false, true) < 0) {
+        film_has_sound = false; TRACE("film sound failed"); return;
+    }
+    rb->playlist_start(0, 0, 0);
+    film_want = ms; film_want_at = film_want_t0 = *rb->current_tick; film_there_at = 0;
+}
+
+int32_t plat_movie_ms(void)
+{
+    long now = *rb->current_tick;
+    if (!film_on) return -1;
+    rb->reset_poweroff_timer();
+    if (!film_has_sound) {
+        uint32_t e = film_paused ? film_clock : film_clock + (uint32_t)(now - film_since) * (1000 / HZ);
+        return e;
+    }
+    struct mp3entry *id3 = current();
+    if (!id3 || rb->strcmp(id3->path, film_sound)) {
+        if (film_seen && !(rb->audio_status() & AUDIO_STATUS_PLAY)) return -2;   /* it ended */
+        return -1;
+    }
+    film_seen = true;
+    uint32_t e = id3->elapsed;
+    /* to a place in it (where you stopped, or skipped to): once it's
+     * playing, and again if Rockbox undoes the seek as it loads, until it's
+     * held there a second; the picture waits there meanwhile */
+    if (film_want) {
+        bool there = e + 500 >= film_want && e <= film_want + 3000;
+        if (there) {
+            if (!film_there_at) film_there_at = now;
+            else if (now - film_there_at >= HZ) film_want = 0;
+        } else {
+            film_there_at = 0;
+            if (film_tries >= 8 || now - film_want_t0 > 15 * HZ) { film_want = 0; TRACE("film seek failed"); }
+            else if (e > 0 && now - film_want_at > HZ * 7 / 10) { rb->audio_ff_rewind((long)film_want); film_tries++; film_want_at = now; }
+        }
+        if (film_want) return (int32_t)film_want;
+    }
+    /* Rockbox moves elapsed on in steps: in between, the clock */
+    if (e != film_last_el) { film_last_el = e; film_el_tick = now; }
+    else if (!(rb->audio_status() & AUDIO_STATUS_PAUSE) && film_el_tick) e += MIN((uint32_t)(now - film_el_tick) * (1000 / HZ), 400u);
+    return (int32_t)e;
+}
+
+void plat_movie_pause(int p)
+{
+    if (!film_has_sound) {
+        if (p && !film_paused) film_clock = (uint32_t)plat_movie_ms();
+        if (!p && film_paused) film_since = *rb->current_tick;
+        film_paused = p;
+        return;
+    }
+    if (p) rb->audio_pause(); else rb->audio_resume();
+}
+
+int plat_movie_seek(uint32_t ms)
+{
+    if (!film_has_sound) { film_clock = ms; film_since = *rb->current_tick; return 0; }
+#if OLD_API
+    (void)ms;
+    return -1;                                 /* 3.15 stops an .m4a it's asked to seek in */
+#else
+    if (!current()) return -1;
+    rb->audio_ff_rewind((long)ms);
+    film_want = ms; film_tries = 0; film_there_at = 0;
+    film_want_at = film_want_t0 = *rb->current_tick;
+    return 0;
+#endif
+}
+
+void plat_movie_close(void)
+{
+    if (film_fd >= 0) rb->close(film_fd);
+    film_fd = -1;
+    if (!film_on) return;
+    film_on = false;
+    if (!film_started) return;                /* (it couldn't be read: nothing was touched) */
+    film_started = false;
+    if (film_has_sound) { rb->audio_stop(); film_music_back(); }
+    rb->global_settings->repeat_mode = film_repeat;
+    rb->backlight_set_timeout(rb->global_settings->backlight_timeout);
+#if CONFIG_CHARGING
+    rb->backlight_set_timeout_plugged(rb->global_settings->backlight_timeout_plugged);
+#endif
+    TRACE("film close");
+}
+
 /* ---- Up Next: the songs after the playing one, as the queue has them */
 int player_upnext_count(void)
 {
@@ -4564,8 +4858,8 @@ const int *lib_playlist_songs(int p, int *n)
  * name, with the songs left untagged ("<Untagged>") last, as Unknown. A
  * genre's or composer's songs are the database's files filtered by it, by
  * album and number, in the playlist's buffer (it's one or the other). */
-#define CAT_MAX 256
-#define CAT_NAMES 6144
+#define CAT_MAX 192
+#define CAT_NAMES 3584
 static struct cat {
     bool done, unknown;
     int n;
@@ -4825,6 +5119,7 @@ static void show_splash(const char *msg)
 
 static void cleanup(void)
 {
+    if (film_on) plat_movie_close();
     if (bm_remembers(st_track) && current()) bm_save(st_track, current()->elapsed);
     if (sc_off) rb->sound_set(SOUND_VOLUME, VOLUME);
     spk_stop();
@@ -4863,10 +5158,11 @@ enum plugin_status plugin_start(const void *parameter)
     pool = rb->plugin_get_buffer(&size);
 #ifdef SIMULATOR
     /* The simulator loads ORBIT's code outside the plugin buffer; on the iPod
-     * code and statics come out of it first (219 KB, the largest of the three
-     * builds, measured with arm-elf-eabi-size). Test with what the iPod has,
-     * or a little less. */
-    if (size > PLUGIN_BUFFER_SIZE - 224 * 1024) size = PLUGIN_BUFFER_SIZE - 224 * 1024;
+     * code and statics come out of it first (302 KB, the largest of the three
+     * builds: _plugin_end_addr in orbit.map; the packaging refuses a build
+     * over DEVICE_USE). Test with what the iPod has, or a little less. */
+#define DEVICE_USE (304 * 1024)
+    if (size > PLUGIN_BUFFER_SIZE - DEVICE_USE) size = PLUGIN_BUFFER_SIZE - DEVICE_USE;
 #endif
     pool_left = size;
 
@@ -4909,7 +5205,7 @@ enum plugin_status plugin_start(const void *parameter)
     it_idx = take(maxtrk * sizeof *it_idx);
     it_pr = take(maxtrk * sizeof *it_pr);
     it_fx = take(maxtrk);
-    qbuf = take(maxtrk * sizeof(int) + maxalb * sizeof(struct alb));
+    qbuf = take(maxtrk * sizeof(int));
 #if OLD_API
     q_orig = qbuf;                         /* qbuf is free once the library is sorted */
     q_order = take(maxtrk * sizeof(int));
@@ -5011,7 +5307,7 @@ enum plugin_status plugin_start(const void *parameter)
 
         long ev;
         while ((ev = rb->button_get(false)) != BUTTON_NONE) {
-            if (ev == SYS_USB_CONNECTED || ev == SYS_POWEROFF) spk_stop();   /* the clicker's let go first */
+            if (ev == SYS_USB_CONNECTED || ev == SYS_POWEROFF) { spk_stop(); if (film_on) plat_movie_close(); }   /* the clicker's let go first */
             if (rb->default_event_handler(ev) == SYS_USB_CONNECTED) return usb_done();
 #ifndef HAVE_WHEEL_POSITION
             if (!(ev & BUTTON_REL) && (ev & (BUTTON_SCROLL_FWD | BUTTON_SCROLL_BACK))) {
@@ -5056,8 +5352,8 @@ enum plugin_status plugin_start(const void *parameter)
         orbit_set_battery(rb->battery_level(), rb->charging_state());
 
         /* full speed while you're touching it, then settle down */
-        bool active = now - active_at < HZ * 2;
-        boost(now - active_at < HZ);
+        bool active = now - active_at < HZ * 2 || film_on;      /* a film: frames as they come */
+        boost(now - active_at < HZ || film_on);
 
         orbit_frame(MS(now));
         spk_update();

@@ -289,6 +289,24 @@ def itunes_name(ai, ti):
     return "".join(rnd.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ") for _ in range(4)) + ".m4a"
 
 
+def make_films(root):
+    """/Movies: a film made as film.html makes one (tools/mkfilm.js, with ffmpeg
+    drawing it), its sound beside it, and the database.ignore ORBIT's installer
+    puts there"""
+    d = os.path.join(root, "Movies")
+    os.makedirs(d, exist_ok=True)
+    tools = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools")
+    src = os.path.join(d, "src.mp4")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
+                    "-f", "lavfi", "-i", "sine=frequency=500:sample_rate=44100", "-t", "60",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k", src], check=True)
+    subprocess.run(["node", os.path.join(tools, "mkfilm.js"), src, os.path.join(d, "Test Pattern.orbf"),
+                    "--sound", os.path.join(d, "Test Pattern.m4a"), "--rate", "16000"], check=True)
+    os.remove(src)
+    open(os.path.join(d, "database.ignore"), "w").close()
+    return ["Test Pattern"]
+
+
 def main():
     root = sys.argv[1]
     expected = {"albums": [], "tracks": 0}
@@ -455,6 +473,7 @@ def main():
     expected["composers"] = sorted(set(COMPOSERS.values()), key=str.lower) + ["Unknown Composer"]
     expected["road_trip"] = ROAD_TRIP
     expected["books"] = {"Wide Country": ["Fence Line"]}             # (iTunes marks it an audiobook: mkitdb.c)
+    expected["films"] = make_films(root)
     pd = os.path.join(root, "Playlists")
     os.makedirs(pd, exist_ok=True)
     expected["playlists"] = {}
