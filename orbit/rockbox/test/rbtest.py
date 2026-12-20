@@ -752,7 +752,7 @@ def run(simdir, dbtool, lib, out, big=None):
         w = sim.where()
         rep.check("the card plays it again, from the same place in the same queue, in Now Playing",
                   rs and r and rs.groups() == r.groups()[:2] and m and m.group(3) == r.group(3)
-                  and m.group(1) == paused.group(1) and m.group(2) == str(exp["tracks"]) and w and w[3] == 1,
+                  and m.group(1) == paused.group(1) and m.group(2) == str(music) and w and w[3] == 1,
                   "%s / %s / %s" % (rs and rs.group(0), m and m.group(0), w))
         n = sim.act(PREV, r"^prev elapsed=")
         el = sim.wait(r"^prev elapsed=(\d+)", n, 1)
