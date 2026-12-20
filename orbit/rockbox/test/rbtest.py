@@ -1242,11 +1242,15 @@ def run(simdir, dbtool, lib, out, big=None):
         sv = sim.wait(r"^bookmark save track=\d+ at=(\d+) saved=1$", n2, 3)
         r = subprocess.run([os.path.join(lib, "itunes-covers", "mkitdb"), "dump", sim.disk], capture_output=True, text=True)
         bmk = [int(f[5]) for f in (l.split("\t") for l in r.stdout.splitlines()) if f[0] == "T" and len(f) > 5 and f[2] == "Pilot Boat"]
+        if api_no < 273:        # 3.15 can't seek in an .m4a (it stops it): played from the top, iTunes' place kept
+            ok = bk and sim.wait(r"^bookmark kept track=\d+$", n, 0) and not res and not sv and bmk == [want]
+        else:
+            ok = (bk and ((res and int(res.group(1)) == want) if want > 3000 else not res)
+                  and sv and int(sv.group(1)) >= max(want, 1) and bmk and abs(bmk[0] - int(sv.group(1))) < 100)
         rep.check("a song iTunes remembers your place in starts there (4 s), and keeps where it's paused, "
-                  "where iTunes reads it (libgpod)",
-                  st and st.group(6) == "1" and bk and ((res and int(res.group(1)) == want) if want > 3000 else not res)
-                  and sv and int(sv.group(1)) >= max(want, 1)
-                  and bmk and abs(bmk[0] - int(sv.group(1))) < 100,
+                  "where iTunes reads it (libgpod)" + (" (3.15: an .m4a it can't seek in left as iTunes has it)"
+                                                       if api_no < 273 else ""),
+                  st and st.group(6) == "1" and ok,
                   "%s / %s / %s / %s" % (st and st.group(6), want, [l for l in sim.read()[n:] if l.startswith("bookmark")], bmk))
         sim.key(MENU, gap=0.6)
         sim.back_home()

@@ -253,6 +253,8 @@ left them, whether you left on the iPod or in iTunes. ORBIT keeps the place in
 the iPod's `Play Counts` file whenever you pause, move on, or leave, and every
 half a minute, and iTunes or Finder takes it at the next sync. One you finish
 starts from the beginning next time.
+On Rockbox 3.15, which can't jump into AAC (`.m4a`) files, those play from the
+beginning and the place iTunes has is left as it was; MP3s resume as usual.
 
 ### Plays and ratings go back to iTunes
 

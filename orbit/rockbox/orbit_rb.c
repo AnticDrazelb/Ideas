@@ -3091,6 +3091,13 @@ static void stats_tick(void)
         if (e < 3000 && pc_rw(it_idx[t], 8, &ms, false)) {
             TRACE("bookmark track=%d saved=%lu", t, (unsigned long)ms);
             if (ms > 3000 && ms + 5000 < id3->length) bm_want = ms;
+#if OLD_API     /* 3.15 can't seek in an .m4a (it stops it): from the top, and iTunes' place left be */
+            if (bm_want && (id3->codectype == AFMT_MP4_AAC || id3->codectype == AFMT_MP4_AAC_HE
+                            || id3->codectype == AFMT_MP4_ALAC)) {
+                bm_want = 0; it_fx[t] &= ~FX_REMEMBER;
+                TRACE("bookmark kept track=%d", t);
+            }
+#endif
         }
         if (!bm_want) bm_pending = false;
     }
